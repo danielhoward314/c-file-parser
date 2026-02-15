@@ -1,4 +1,4 @@
-#include "endian.h"
+#include "core/binary/endian.h"
 
 static uint16_t read_u16_le(const uint8_t *p) {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);

@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "elf.h"
+#include "format/elf/elf.h"
 #include "output/output.h"
 #include "core/binary/reader.h"
 
@@ -865,6 +865,7 @@ int elf_parse(const uint8_t *data, size_t size, Output *out) {
         // each iteration must free allocated memory for its rela_arr
         free(rela_arr);
         rela_arr = NULL;
+        output_printf(out, "\n");
     }
 
     result = 0;

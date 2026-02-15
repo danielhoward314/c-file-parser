@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "endian.h"
+#include "core/binary/endian.h"
 
 typedef struct BinaryReader {
     const uint8_t *data;

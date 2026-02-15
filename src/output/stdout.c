@@ -1,5 +1,5 @@
 #include <stdio.h>
-#include "output.h"
+#include "output/output.h"
 
 static void stdout_write(Output *out, const char *s) {
     (void)out;

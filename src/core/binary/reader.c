@@ -1,5 +1,5 @@
-#include "reader.h"
-#include "endian.h"
+#include "core/binary/reader.h"
+#include "core/binary/endian.h"
 
 void br_init(BinaryReader *br, const uint8_t *data, size_t size) {
     br->data = data;

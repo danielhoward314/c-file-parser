@@ -189,11 +189,7 @@ int elf_parse(const uint8_t *data, size_t size, Output *out) {
     // ei_abiversion is unsigned char, 8 bits, with possible values 0-255
     // buffer of 16 is safe for 3 chars for this value and a null terminator
     char abi_ver_buf[16];
-    if (eh.e_ident.fields.ei_abiversion == 0) {
-        strcpy(abi_ver_buf, "0");
-    } else {
-        snprintf(abi_ver_buf, sizeof(abi_ver_buf), "%hhu", eh.e_ident.fields.ei_abiversion);
-    }
+    snprintf(abi_ver_buf, sizeof(abi_ver_buf), "%hhu", eh.e_ident.fields.ei_abiversion);
     output_printf(out, "  %-*s %s\n", LABEL_WIDTH, "ABI Version:", abi_ver_buf);
 
     // cannot print `e_type` value until Program Table is parsed,
@@ -1080,6 +1076,7 @@ const char *format_dynamic_value(const Elf64_Dyn *dyn,
 
     if (!dynstr) return "Invalid dynamic string table address";
     size_t maxlen = 0;
+    size_t used = 0;
     /*
         d_tag kind      | Meaning of d_un
         String tags     | d_un.d_val = offset into .dynstr
@@ -1089,80 +1086,85 @@ const char *format_dynamic_value(const Elf64_Dyn *dyn,
         Bitmask tags	| d_un.d_val = flags
     */
     switch (dyn->d_tag) {
-        case DT_NEEDED:
-        case DT_SONAME:
-        case DT_RPATH:
-        case DT_RUNPATH:
-            // The dyn value for these cases is an offset from the start of the
-            // dynamic string table to the start of a null-terminated string
-            // of the library name.
-            if (dyn->d_un.d_val >= dynstr_size) {
-                snprintf(buf, buflen, "<invalid dynstr offset>");
-                break;
-            }
-            maxlen = dynstr_size - dyn->d_un.d_val;
-            if (maxlen >= buflen) maxlen = buflen - 1;
-            memcpy(buf, dynstr + dyn->d_un.d_val, maxlen);
-            buf[maxlen] = '\0';
+    case DT_NEEDED:
+    case DT_SONAME:
+    case DT_RPATH:
+    case DT_RUNPATH:
+        // The dyn value for these cases is an offset from the start of the
+        // dynamic string table to the start of a null-terminated string
+        // of the library name.
+        if (dyn->d_un.d_val >= dynstr_size) {
+            snprintf(buf, buflen, "<invalid dynstr offset>");
             break;
+        }
+        maxlen = dynstr_size - dyn->d_un.d_val;
+        if (maxlen >= buflen) maxlen = buflen - 1;
+        memcpy(buf, dynstr + dyn->d_un.d_val, maxlen);
+        buf[maxlen] = '\0';
+        break;
 
-        case DT_INIT:
-        case DT_FINI:
-        case DT_PLTGOT:
-        case DT_HASH:
-        case DT_GNU_HASH:
-        case DT_STRTAB:
-        case DT_SYMTAB:
-        case DT_RELA:
-        case DT_JMPREL:
-        case DT_VERSYM:
-        case DT_VERNEED:
-            snprintf(buf, buflen, "0x%" PRIx64, dyn->d_un.d_ptr);
-            break;
+    case DT_INIT:
+    case DT_FINI:
+    case DT_PLTGOT:
+    case DT_HASH:
+    case DT_GNU_HASH:
+    case DT_STRTAB:
+    case DT_SYMTAB:
+    case DT_RELA:
+    case DT_JMPREL:
+    case DT_VERSYM:
+    case DT_VERNEED:
+        snprintf(buf, buflen, "0x%" PRIx64, dyn->d_un.d_ptr);
+        break;
 
-        case DT_INIT_ARRAYSZ:
-        case DT_FINI_ARRAYSZ:
-        case DT_STRSZ:
-        case DT_SYMENT:
-        case DT_RELASZ:
-        case DT_RELAENT:
-        case DT_PLTRELSZ:
-            snprintf(buf, buflen, "%" PRIu64 " (bytes)", dyn->d_un.d_val);
-            break;
+    case DT_INIT_ARRAYSZ:
+    case DT_FINI_ARRAYSZ:
+    case DT_STRSZ:
+    case DT_SYMENT:
+    case DT_RELASZ:
+    case DT_RELAENT:
+    case DT_PLTRELSZ:
+        snprintf(buf, buflen, "%" PRIu64 " (bytes)", dyn->d_un.d_val);
+        break;
 
-        case DT_PLTREL:
-            snprintf(buf, buflen, "%s",
-                dyn->d_un.d_val == DT_RELA ? "RELA" :
-                dyn->d_un.d_val == DT_REL  ? "REL"  :
-                                            "<unknown>");
-            break;
+    case DT_PLTREL:
+        snprintf(buf, buflen, "%s",
+            dyn->d_un.d_val == DT_RELA ? "RELA" :
+            dyn->d_un.d_val == DT_REL  ? "REL"  :
+                                        "<unknown>");
+        break;
 
-        case DT_FLAGS:
-            buf[0] = '\0';
-            if (dyn->d_un.d_val & DF_BIND_NOW)
-                strncat(buf, "BIND_NOW", buflen - 1);
-            break;
+    case DT_FLAGS:
+        buf[0] = '\0';
+        if (dyn->d_un.d_val & DF_BIND_NOW) {
+            snprintf(buf, buflen, "BIND_NOW");
+        }
+        break;
 
-        case DT_FLAGS_1:
-            snprintf(buf, buflen, "Flags:");
-            if (dyn->d_un.d_val & DF_1_NOW)
-                strncat(buf, " NOW", buflen - strlen(buf) - 1);
-            if (dyn->d_un.d_val & DF_1_PIE)
-                strncat(buf, " PIE", buflen - strlen(buf) - 1);
-            break;
+    case DT_FLAGS_1:
+        snprintf(buf, buflen, "Flags:");
+        if (dyn->d_un.d_val & DF_1_NOW) {
+            used = strlen(buf);
+            snprintf(buf + used, buflen - used, " NOW");
+        }
+        if (dyn->d_un.d_val & DF_1_PIE) {
+            used = strlen(buf);
+            snprintf(buf + used, buflen - used, " PIE");
+        }
+        break;
 
-        case DT_VERNEEDNUM:
-        case DT_RELACOUNT:
-            snprintf(buf, buflen, "%" PRIu64, dyn->d_un.d_val);
-            break;
+    case DT_VERNEEDNUM:
+    case DT_RELACOUNT:
+        snprintf(buf, buflen, "%" PRIu64, dyn->d_un.d_val);
+        break;
 
-        case DT_NULL:
-            snprintf(buf, buflen, "0x0");
-            break;
+    case DT_NULL:
+        snprintf(buf, buflen, "0x0");
+        break;
 
-        default:
-            snprintf(buf, buflen, "0x%" PRIx64, dyn->d_un.d_val);
-            break;
+    default:
+        snprintf(buf, buflen, "0x%" PRIx64, dyn->d_un.d_val);
+        break;
     }
 
     return buf;

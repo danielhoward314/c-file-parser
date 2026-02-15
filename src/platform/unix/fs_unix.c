@@ -1,8 +1,5 @@
-#include <platform/fs.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <fcntl.h>
-#include <unistd.h>
+#include "platform/unix/fs_unix.h"
+#include "platform/fs.h"
 
 int fs_map_file(const char *path, FileMapping *out) {
     int fd = open(path, O_RDONLY);

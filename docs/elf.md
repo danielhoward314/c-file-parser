@@ -1,0 +1,496 @@
+# Executable and Linkable Format (ELF)
+
+This format's parser emulates the behavior of the `readelf` utility. For portability, it borrows
+heavily from the header file `elf.h` available on Linux, rather than include it.
+
+## Resources
+
+- [Chapter 4 from the cpu.land series](https://cpu.land/becoming-an-elf-lord)
+- [man page on elf](https://www.man7.org/linux/man-pages/man5/elf.5.html)
+- [Wikipedia](https://en.wikipedia.org/wiki/Executable_and_Linkable_Format)
+
+## ELF overview
+
+From `info elf` on Linux:
+
+> An executable file using the ELF file format consists of an ELF header, followed by a program
+header table or a section header table, or both. The ELF header is always at offset zero of the
+file. The program header table and the section header table's offset in the file are defined in the
+ELF header. The two tables describe the rest of the particularities of the file.
+
+ELF files can be the following types:
+
+- normal executable files
+- relocatable object files
+- core files
+- shared objects
+- a position-independent executable (PIE), marked with the same type as a shared object
+
+The format is map-and-territory style. The ELF header is always at the start and provides some
+basic guidelines of interpretation (like endianness); the program header table and the section
+header table are both maps to the same territory, segments, for different use cases:
+
+- The program header table provides a runtime map of the territory for the OS.
+- The section header table provides a map of the segments as they exist in an ELF file on disk that
+isn't being executed; the section headers exist for tools like `readelf`, `objdump`, and debuggers
+like `gdb`.
+- Compilers take `.c` files as inputs and output `.o` files, filling out the section headers and
+the raw binary for the code and its data. It leaves placeholders for external symbols of several
+types:
+    - placeholders for external symbols that the linker will find in other `.o` files in your
+    project to be merged
+    - placeholders for external symbols in other `.o` files in static libraries to be linked
+    (usually one `.o` among many in a `.a` static library, which is an uncompressed archive of
+    several `.o` files)
+    - placeholders for external symbols in dynamic libraries `.so` files that the dynamic linker
+    will load into memory at runtime and fill in with virtual addresses of the dynamic library's
+    symbol.
+- Compilers do not create program headers in the `.o` files they output. Object files are not meant
+to be run, so compilers do not put into them the program headers needed for the OS to execute an
+ELF file. Object files (`.o`) are themselves ELF files of the "relocatable" type.
+- Linkers take one or more `.o` files as inputs and output normal executables, other relocatable
+object files, core files, or shared object files. The linker merges the section headers of multiple
+`.o` files, making no distinction between `.o` files from your project or static libraries, and
+fills out the program header table, the addresses sections and segments, patches the placeholders
+described above, and creates an ELF header that describes the final file layout that can only be
+known after completing the previous tasks.
+- At execution time for a statically compiled ELF, the kernel does the following:
+    - reads the program header table and for each entry maps all the `PT_LOAD` segments into the
+    process' memory;
+    - zeros out the uninitialized data `.bss`;
+    - finds no program header marked with `PT_INTERP` which signals it does not require dynamic
+    loading;
+    - sets the instruction pointer to the entrypoint address found in the ELF header.
+- The process is similar for ELF files that require dynamically linking at runtime. There is a
+program header marked with `PT_INTERP` that has a member that points to the path of the program
+to use for dynamic linking. In the case, the kernel will load this interpreter program into memory
+and set the instruction pointer to that program's entrypoint address. The kernel executes the
+interpreter, which does the following:
+    - reads the `PT_DYNAMIC` segment of the executable to find a list of required libraries
+    (`DT_NEEDED`);
+    - locates these `.so` files on disk (following `LD_LIBRARY_PATH`, etc.);
+    - maps those shared libraries into memory;
+    - goes through the program's Procedure Linkage Table (`PLT`) and Global Offset Table (`GOT`)
+    and fills in the real memory addresses of the functions from the shared libraries;
+    - only after all placeholders are patched, does the interpreter jump to the executable's
+    entrypoint.
+
+There are compile-, link-, run-, debug- and analysis-time perspectives for viewing an ELF file.
+The section headers are more for compile-, link-, debug-, and analysis-time; the program headers
+are more for run- and debug-time.
+
+### ELF header
+
+From cpu.land:
+
+> Every ELF file has an ELF header. It has the very important job of conveying basic information
+about the binary. The ELF header is always at the start of the file. It specifies the locations of
+the program header table and section header, which can be anywhere within the file. Those tables,
+in turn, point to data stored elsewhere in the file.
+
+The ELF header always starts with its magic number bytes, a field marking its endianness, a field
+for whether it is 32- or 64-bit, and various versioning fields.
+
+```c
+typedef struct E_Ident {
+    unsigned char ei_magic0;        /* 0x7f */
+    unsigned char ei_magic1;        /* 'E' */
+    unsigned char ei_magic2;        /* 'L' */
+    unsigned char ei_magic3;        /* 'F' */
+    unsigned char ei_class;         /* ELFCLASSNONE|ELFCLASS32|ELFCLASS64 */
+    unsigned char ei_data;          /* ELFDATANONE|ELFDATA2LSB|ELFDATA2MSB */
+    unsigned char ei_version;       /* EV_NONE|EV_CURRENT */
+    unsigned char ei_osabi;         /* OS and ABI target */
+    unsigned char ei_abiversion;    /* ABI version target */
+    /* Padding starts at index 9 and fills the rest of the 16 bytes */
+    unsigned char ei_pad[EI_NIDENT - EI_PAD];
+} E_Ident;
+```
+
+The rest of the header has the fields that specify where to find the program header table, where
+to find the section table header, the size of a single entry in either of these tables, the count
+of entries in these tables, and an index into a special section header table entry. The offsets
+assume the address 0 is the start of the ELF file.
+
+```c
+typedef struct Elf64_Ehdr {
+    union {
+        E_Ident fields;
+        unsigned char raw[EI_NIDENT];
+    } e_ident;
+    uint16_t	e_type;         /* Object file type */
+    uint16_t	e_machine;      /* Architecture */
+    uint32_t	e_version;      /* Object file version */
+    uint64_t	e_entry;        /* Entry point virtual address */
+    uint64_t	e_phoff;        /* Program header table file offset */
+    uint64_t	e_shoff;        /* Section header table file offset */
+    uint32_t	e_flags;        /* Processor-specific flags */
+    uint16_t	e_ehsize;       /* ELF header size in bytes */
+    uint16_t	e_phentsize;    /* Program header table entry size */
+    uint16_t	e_phnum;        /* Program header table entry count */
+    uint16_t	e_shentsize;    /* Section header table entry size */
+    uint16_t	e_shnum;        /* Section header table entry count */
+    uint16_t	e_shstrndx;     /* Section header string table index */
+} Elf64_Ehdr;
+```
+- The `e_type` signals whether the ELF file is a relocatable (object `.o`) file, an executable
+file, a shared object file, a core file, or a position independent executable (PIE) file.
+    - Shared objects and PIE files have the same `e_type` of `ET_DYN`. To know whether an ELF file
+    is one or the other takes not just knowing its `e_type`, but also checking the program headers
+    to see if any of them have a `p_type` of `PT_DYNAMIC`. A PIE will have this.
+- The `e_entry` is the virtual address to use as the entrypoint of the program.
+- The `e_phoff` is the offset address from the start of the file to the program header table.
+- The `e_shoff` is the same kind of offset to the section header table.
+- If reading data from the `e_phoff`, you can read `e_phentsize` number of bytes for a `e_phnum`
+count of program headers. The same can be done with `e_shoff`, `e_shentsize`, and `e_shnum`.
+- The `e_shstrndx` is an index of a special section header entry in the table. This entry contains a
+member `sh_offset`, which is a value representing the byte offset from the beginning of the file to
+the start of the Section Name String Table (`.shstrtab`). For the rest of the Section Headers in
+the table, the entry has a member `sh_name`. To find the section's name, you add `sh_name` to the
+starting address of the Section Name String Table (`.shstrtab`) address. The string at that
+resulting address is a null-terminated sequence of characters. This is done because section names
+like `.text`, `.data`, `.bss`, and `.rodata` have variable lengths; storing their names in a
+separate string table allows the format to keep section headers the same size.
+
+### Program Header Table
+
+From cpu.land:
+
+> The program header table is a series of entries containing specific details for how to load and
+execute the binary at runtime. Each entry has a type field that says what detail it’s specifying —
+for example, `PT_LOAD` means it contains data that should be loaded into memory, but `PT_NOTE`
+means the segment contains informational text that shouldn’t necessarily be loaded anywhere.
+
+The program header table has the runtime metadata for the segments. The segments are the binary
+data with the machine code, when the segment corresponds to a `.text` section's contents, with the
+binary for a null-terminated string (or similar for other kinds of literals known at compile time),
+when the segment corresponds to a `.rodata` or `.data` section, or with `0`s, when the segment
+falls within the `.bss` range (see `p_filesz` and `p_memsz` description below). As noted in the
+quote above, segments are coarse and may mix together different section types with the same
+permission flags, e.g. `.text` and `.init` sections may go into one segment because both have read
+and execute permissions.
+
+The table is an array of the following structure. The address of the first element is pointed by
+the `e_phoff` member of the ELF header.
+
+```c
+typedef struct {
+  Elf64_Word	p_type;			/* Segment type */
+  Elf64_Word	p_flags;		/* Segment flags (RWX permission bits) */
+  Elf64_Off	    p_offset;		/* Segment file offset */
+  Elf64_Addr	p_vaddr;		/* Segment virtual address */
+  Elf64_Addr	p_paddr;		/* Segment physical address */
+  Elf64_Xword	p_filesz;		/* Segment size in file */
+  Elf64_Xword	p_memsz;		/* Segment size in memory */
+  Elf64_Xword	p_align;		/* Segment alignment */
+} Elf64_Phdr;
+```
+
+The common types in `p_type`:
+
+- `PT_LOAD` for data to be loaded into memory
+- `PT_NOTE` for text not meant to be loaded like license or copyright text
+- `PT_DYNAMIC` for data to be dynamically linked at runtime
+- `PT_INTERP` with a path to the ELF interpreter (e.g. `/lib64/ld-linux-x86-64.so.2`)
+
+The `p_offset` is the offset from the beginning of the file to the first byte of the segment.
+
+The `p_addr` is only used on systems where physical addresses are relevant.
+
+If the segment is meant to be loaded into memory (`p_type` is `PT_LOAD`), the `p_vaddr` is the
+virtual address where the first byte of the segment should be loaded.
+
+The flags mark the permissions for the segment:
+
+- `PF_X`: An executable segment.
+- `PF_W`: A writable segment.
+- `PF_R`: A readable segment.
+
+These flags apply to segments, or regions of memory that will be in the virtual address space at
+runtime. 
+
+Nice summary of the use of `p_filesz` and `p_memsz` by cpu.land:
+
+> Two fields specify the length of the data: one for the length of the data in the file, and one
+for the length of the memory region to be created. If the memory region length is longer than the
+length in the file, the extra memory will be filled with zeroes. This is beneficial for programs
+that might want a static segment of memory to use at runtime; these empty segments of memory are
+typically called BSS segments.
+
+### Section Header Table
+
+From cpu.land:
+
+> The section header table is a series of entries containing information about sections. This
+section information is like a map, charting the data inside the ELF file. It makes it easy for
+programs like debuggers to understand the intended uses of different portions of the data.
+
+The section headers are optional and not required for the execution of a program. A program like a
+debugger or a utility like `readelf` (or this parser) requires section headers to understand the
+different roles of things that may be combined in the program headers and segments.
+
+The table is an array of the following structures. The address of the first element is pointed by
+the `e_shoff` member of the ELF header.
+
+```c
+typedef struct
+{
+  Elf64_Word	sh_name;		/* Section name (string tbl index) */
+  Elf64_Word	sh_type;		/* Section type */
+  Elf64_Xword	sh_flags;		/* Section flags */
+  Elf64_Addr	sh_addr;		/* Section virtual addr at execution */
+  Elf64_Off	    sh_offset;		/* Section file offset */
+  Elf64_Xword	sh_size;		/* Section size in bytes */
+  Elf64_Word	sh_link;		/* Link to another section */
+  Elf64_Word	sh_info;		/* Additional section information */
+  Elf64_Xword	sh_addralign;	/* Section alignment */
+  Elf64_Xword	sh_entsize;		/* Entry size if section holds table */
+} Elf64_Shdr;
+```
+
+- The `sh_name` is, as previously described, an index into the Section Name String Table
+(`.shstrtab`).
+- The `sh_type` signals the section's content and semantics:
+    - `SHT_NULL` This  value marks  the  section header as inactive. It does not have an
+    associated section.
+    - `SHT_PROGBITS` This section holds information defined by the program, whose format and
+    meaning are determined solely by the program.
+    - `SHT_SYMTAB` This section holds a symbol table.
+    - `SHT_STRTAB` This section holds a string table.
+    - `SHT_RELA` This section  holds  relocation entries with explicit addends.
+    - `SHT_HASH` This section holds a symbol hash table. An object using in dynamic linking must
+    contain a symbol hash table. An object file may have only one hash table.
+    - `SHT_DYNAMIC` This section holds information for dynamic linking. An object file may have
+    only one dynamic section.
+    - `SHT_NOTE` This section holds notes (`ElfN_Nhdr`).
+    - `SHT_NOBITS` A section of this type occupies no space in the file but otherwise resembles
+    `SHT_PROGBITS`.
+    - `SHT_REL` This section holds relocation offsets without explicit addends.
+    - `SHT_SHLIB` This section is reserved but has unspecified semantics.
+    - `SHT_DYNSYM` This section holds a minimal set of dynamic linking symbols. An object file can
+    also contain a `SHT_SYMTAB` section.
+    - `SHT_LOPROC`, `SHT_HIPROC` Values in the inclusive range [`SHT_LOPROC`, `SHT_HIPROC`] are
+    reserved for processor-specific semantics.
+    - `SHT_LOUSER` This value specifies the lower bound of the range of indices reserved for
+    application programs.
+    - `SHT_HIUSER` This value specifies the upper bound of the range of indices reserved for
+    application programs.  Section types between `SHT_LOUSER` and `SHT_HIUSER` may be used by the
+    application, without conflicting with current or future system-defined section types.
+
+### Relocation Sections
+
+Relocations are the "fix-up" instructions used by linkers and loaders to patch code and data addresses that cannot be known until the final memory layout is determined. In a Position Independent Executable (PIE), for example, the program can be loaded at any random address in memory (due to Address Space Layout Randomization, or ASLR), so every internal pointer must be adjusted by the loader before the program starts.
+
+Relocation sections (typically named starting with `.rela`) consist of an array of `Elf64_Rela` structures. Each entry defines a specific "hole" in the binary that needs to be filled with a calculated address.
+
+```C
+typedef struct {
+  Elf64_Addr    r_offset;       /* Address to be patched */
+  Elf64_Xword   r_info;         /* Relocation type and symbol index */
+  Elf64_Sxword  r_addend;       /* Additive constant */
+} Elf64_Rela;
+```
+
+- `r_offset`: This is the virtual address (the "location") that needs to be patched. In many cases, this offset points into the Global Offset Table (GOT).
+- `r_info`: This is a bit-packed field. The upper 32 bits contain the Symbol Index (which symbol are we talking about?), and the lower 32 bits contain the Relocation Type (how should we do the math?).
+- `r_addend`: A constant value used to compute the final value to be stored in the relocatable field.
+
+#### Relative vs. Named Relocations
+
+Relocations fall into two primary categories based on whether they point to internal or external targets:
+
+- Unnamed Internal Relocations (`R_X86_64_RELATIVE`):
+    - These occur when the Symbol Index is 0. They represent pointers to data within the same binary. Because the whole binary shifts in memory during ASLR, these pointers must be updated.
+    - The Logic: "Take the address where you loaded this program, add the r_addend to it, and write that result into the memory at r_offset."
+- Named External Relocations (`R_X86_64_GLOB_DAT` or `R_X86_64_JUMP_SLOT`):
+    - These occur when the Symbol Index is greater than 0. These refer to symbols (like printf or stdin) that live in external shared libraries like libc.so.
+    - The Logic: "Search all loaded libraries for the symbol name associated with this index. Once you find its actual memory address, add the r_addend to it, and write that result into the memory at r_offset."
+
+#### Relocation Grouping
+
+In most modern ELF files, relocations are split into two sections to optimize the loading process:
+- `.rela.dyn`: Contains relocations for global variables and internal data pointers. These are usually resolved by the dynamic linker immediately at startup.
+- `.rela.plt`: Contains relocations for function calls. These point to the Procedure Linkage Table (PLT) and are often resolved "lazily"—the linker only finds the address of the function the first time it is actually called by the program.
+
+## Virtual Address to File Offset Translation
+
+### The Problem
+
+Dynamic section entries like `DT_STRTAB` store **virtual addresses** — the address where that data
+will live in the process's memory at runtime. But when parsing an ELF file on disk, we need **file
+offsets** — byte positions from the start of the file. These are two different coordinate systems
+and cannot be used interchangeably.
+
+For example, a `DT_STRTAB` entry might hold the value `0x5a0`. That is not a position in the file
+you can seek to directly; it is where the dynamic string table will be mapped in the process's
+virtual address space when the program runs. To read `.dynstr` from disk, you need to know where
+`0x5a0` maps to in the file.
+
+### Why PT_LOAD Segments Are the Key
+
+The translation is possible because `PT_LOAD` segments are the bridge between the two coordinate
+systems. Each `PT_LOAD` entry in the program header table describes exactly one such mapping:
+```c
+typedef struct {
+    Elf64_Word  p_type;    /* PT_LOAD */
+    Elf64_Word  p_flags;   /* RWX permissions */
+    Elf64_Off   p_offset;  /* Where this segment starts in the file */
+    Elf64_Addr  p_vaddr;   /* Where this segment will be mapped in memory */
+    Elf64_Addr  p_paddr;   /* Physical address (usually ignored) */
+    Elf64_Xword p_filesz;  /* How many bytes this segment occupies in the file */
+    Elf64_Xword p_memsz;   /* How many bytes this segment occupies in memory */
+    Elf64_Xword p_align;   /* Alignment */
+} Elf64_Phdr;
+```
+
+A `PT_LOAD` entry establishes a linear mapping: the byte at virtual address `p_vaddr` corresponds
+to the byte at file offset `p_offset`, and this correspondence holds for every byte in the segment.
+The relationship is a simple subtraction:
+```
+file_offset = vaddr - p_vaddr + p_offset
+```
+
+### The Translation Algorithm
+
+To translate a virtual address to a file offset, walk every `PT_LOAD` segment and check whether
+the target address falls within that segment's virtual address range:
+```
+segment_start = p_vaddr
+segment_end   = p_vaddr + p_memsz
+
+if vaddr >= segment_start AND vaddr < segment_end:
+    file_offset = vaddr - segment_start + p_offset
+```
+
+If no `PT_LOAD` segment contains the address, the translation fails. This can legitimately happen
+for addresses in `.bss`, whose bytes exist in memory (zeroed by the kernel) but occupy no space in
+the file — `p_memsz` exceeds `p_filesz` specifically to describe this situation.
+
+### Why p_memsz and Not p_filesz for the Range Check
+
+The range check uses `p_memsz` rather than `p_filesz` to determine whether a virtual address
+belongs to a segment. This is intentional: `p_memsz` describes the full extent of the segment in
+the virtual address space, including the `.bss` region at the end that has no file backing. Using
+`p_filesz` for the range check would incorrectly reject valid virtual addresses that fall in the
+zero-filled tail of a `PT_LOAD` segment.
+
+The translation result must then be separately validated against `p_filesz` before using it as a
+file offset — if the translated offset falls beyond `p_filesz`, the address maps to the zero-filled
+region and there is nothing on disk to read.
+
+### Concrete Example
+
+Given this `PT_LOAD` segment from the program header table:
+```
+Type    Offset     VirtAddr           FileSiz    MemSiz
+LOAD    0x000000   0x0000000000000000 0x000008f8 0x000008f8
+```
+
+And a `DT_STRTAB` virtual address of `0x5a0`:
+```
+vaddr        = 0x5a0
+p_vaddr      = 0x000000
+p_offset     = 0x000000
+
+file_offset  = 0x5a0 - 0x0 + 0x0 = 0x5a0
+```
+
+The `.dynstr` section at virtual address `0x5a0` is at file offset `0x5a0` in this case because
+the first `PT_LOAD` segment maps virtual address `0x0` directly to file offset `0x0`. In general
+the two values will differ, which is why the translation step cannot be skipped.
+
+## ELF from different points of view
+
+At run- or debug-time:
+
+```
+[ HIGHEST ADDRESSES ]
++---------------------------------------+
+| Stack (Grows Downward)                | <-- Environment variables, 
+| ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓ ↓                   |     Arguments (argc, argv)
++---------------------------------------+
+|            ( Memory Gap )             |
++---------------------------------------+
+| Shared Libraries (.so)                | <-- libc.so, libm.so, etc.
+| (Mapped via PT_LOAD in the .so files) |     mapped by the Dynamic Loader
++---------------------------------------+
+|            ( Memory Gap )             |
++---------------------------------------+
+| ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑                   |
+| Heap (Grows Upward via brk/mmap)      | <-- Dynamic memory (malloc)
++---------------------------------------+
+| .bss Section                          | <-- Uninitialized Globals
+| (Part of Read/Write PT_LOAD)          |     (Zeroed by Kernel)
++---------------------------------------+
+| .data Section                         | <-- Initialized Globals
+| (Part of Read/Write PT_LOAD)          |
++---------------------------------------+
+| .rodata Section                       | <-- String literals, Constants
+| (Part of Read-Only PT_LOAD)           |
++---------------------------------------+
+| .text Section                         | <-- Machine Code / Instructions
+| (Part of Read/Execute PT_LOAD)        |
++---------------------------------------+
+| ELF Header & Program Header Table     | <-- Usually mapped into the first 
+| (Mapped for the program to see itself)|     PT_LOAD segment.
++---------------------------------------+
+[ LOWEST ADDRESSES (0x00000000...) ]
+```
+
+What a compiler and linker constructs in separate steps and how an ELF file will exist on disk:
+
+```
+[ START OF FILE (Offset 0x00) ]
++---------------------------------------+
+|              ELF Header               |  ---[ Tells you where the tables are ]
++---------------------------------------+         |
+|      Program Header Table (Phdr)      | <-------+ (Address: e_phoff)
+|  [Entry 0: PT_PHDR  ] ----------------|--+
+|  [Entry 1: PT_INTERP] ----------------|--|--+    (These are just small
+|  [Entry 2: PT_LOAD  ] ----------------|--|--|--+  metadata structs,
+|  [Entry 3: PT_LOAD  ] ----------------|--|--|--|--+ NOT the data itself)
++---------------------------------------+  |  |  |  |
+| .interp Section (Segment 1 Data)      | <+--+  |  |
++---------------------------------------+     |  |  |
+| .note.ABI-tag / .note.gnu.build-id    |     |  |  |
++---------------------------------------+     |  |  |
+| .hash / .dynsym / .dynstr             |     |  |  |
++---------------------------------------+     |  |  |
+| .rela.dyn / .rela.plt                 |     |  |  |
++---------------------------------------+     |  |  |
+| .plt / .text (Machine Code)           | <---+--+  | [ THIS ENTIRE REGION   ]
+| (This is "Segment 2" payload)         |     |     | [ IS SEGMENT 2 (LOAD)  ]
++---------------------------------------+     |     |
+| .rodata (Constants)                   | <---+-----+
++---------------------------------------+           |
+| .data (Initialized Globals)           | <---------+ [ THIS ENTIRE REGION   ]
+| (This is "Segment 3" payload)         |             [ IS SEGMENT 3 (LOAD)  ]
++---------------------------------------+
+|       ( Padding / Alignment )         |
++---------------------------------------+
+| .symtab / .strtab (Static Symbols)    | --+
++---------------------------------------+   |
+| .debug_info (DWARF Debugging)         |   |--- [ These areas are NOT ]
++---------------------------------------+   |    [ part of any Segment ]
+|      Section Header Table (Shdr)      | <-------+ (Address: e_shoff)
+|  [Entry 0, Entry 1, ...]              |
++---------------------------------------+
+| .shstrtab (Section Names)             |
++---------------------------------------+
+[ END OF FILE ]
+```
+
+### Holistic POV
+
+| Item / Data | Section Header | Program Header | Purpose at Compile/Link Time | Purpose at Runtime |
+| :--- | :--- | :--- | :--- | :--- |
+| **Machine Code** | `.text` | `PT_LOAD` (RX) | Collected from `.o` files and merged. | Executed by the CPU. |
+| **Jump Tables** | `.plt` | `PT_LOAD` (RX) | Created as "stubs" for external calls. | Bridges the call to the Loader. |
+| **Address Tables** | `.got` | `PT_LOAD` (RW) | Reserved as space for future addresses. | Holds the actual RAM addresses. |
+| **Relocation Info** | `.rela.plt` | `PT_LOAD` (R) | Generated to track "unresolved" symbols. | The "To-Do" list for the Loader. |
+| **Interpreters** | `.interp` | `PT_INTERP` | Path to the loader is hardcoded here. | Tells Kernel which program to run for dynamic linking. |
+| **Global Vars** | `.data` | `PT_LOAD` (RW) | Initial values are packed together. | Read/Written by the program. |
+| **Dynamic Symbols** | `.dynsym` | `PT_LOAD` (R) | Minimal list of "exports" is curated. | Used to look up library functions. |
+| **Static Symbols** | `.symtab` | *None* | Used to resolve internal static calls. | None (Ignored by Kernel/Loader). |
+| **Symbol Names** | `.strtab` | *None* | Maps strings to the .symtab entries. | None (Used only by debuggers). |
+| **Debug Data** | `.debug_*` | *None* | Source code line numbers are mapped. | None (Used only by gdb). |

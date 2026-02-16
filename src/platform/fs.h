@@ -1,5 +1,6 @@
 #ifndef PLATFORM_FS_H
 #define PLATFORM_FS_H
+
 #include <stddef.h>
 
 typedef struct FileMapping {

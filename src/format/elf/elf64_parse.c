@@ -5,9 +5,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "core/binary/reader.h"
 #include "format/elf/elf.h"
 #include "output/output.h"
-#include "core/binary/reader.h"
 
 #define CHECK_RANGE(off, len, size) \
     ((off) <= (size) && (len) <= (size) - (off))
@@ -25,6 +25,8 @@ int elf_parse(const uint8_t *data, size_t size, Output *out) {
     print_section_to_segment_mapping(&elf_ctx, out);
     print_dynamic_section(&elf_ctx, out);
     print_relocations(&elf_ctx, out);
+    print_dynamic_symbols(&elf_ctx, out);
+    print_symbols(&elf_ctx, out);
 
     elf_context_free(&elf_ctx);
     return 0;
@@ -43,8 +45,8 @@ int read_elf(ElfContext *ctx, const uint8_t *data, size_t size) {
     if (read_ehdr(ctx) != 0) {
         return -1;
     }
-    // Resolve program and section header counts from
-    // those headers or where overflows are expected
+    // Resolve program and section header counts from the ELF header
+    // fields (e_phnum, e_shnum) or where overflows are expected
     if (resolve_real_counts(ctx) != 0) {
         return -1;
     }
@@ -57,11 +59,9 @@ int read_elf(ElfContext *ctx, const uint8_t *data, size_t size) {
     if (read_phdrs(ctx) != 0) return -1;
     if (read_shdrs(ctx) != 0) return -1;
 
-    // Identify string tables and special sections to store in the ELF context
+    // Identify special sections and corresponding string tables to store in the ELF context
     if (read_special_sections(ctx) != 0) return -1;
 
-    // Resolve Dynamic Strings (.dynstr)
-    if (resolve_dynstr(ctx) != 0) return -1;
     // Read the Dynamic Segments
     if (read_dynamic_info(ctx) != 0) return -1;
 
@@ -76,6 +76,12 @@ int read_ehdr(ElfContext *ctx) {
     // Defensively reset the reader to the start of the file
     br_seek(ctx->br, 0);
 
+    /*
+        e_ident
+            This array of bytes specifies how to interpret the file, independent of the processor or the file's remaining contents.
+
+        These bytes include the ELF magic number and, importantly, the ei_data field that signals endianness.
+    */
     for (int i = 0; i < EI_NIDENT; i++) {
         if (br_read_u8(ctx->br, &ctx->eh.e_ident.raw[i]) != 0) {
             return -1;
@@ -271,6 +277,7 @@ int read_special_sections(ElfContext *ctx) {
                         include SHF_ALLOC. This section is of type SHT_SYMTAB.
                 */
                 ctx->symtab_sh = sh;
+                ctx->strtab_sz = sh->sh_size;
                 break;
 
             case SHT_GNU_versym:
@@ -296,13 +303,23 @@ int read_special_sections(ElfContext *ctx) {
                 break;
         }
     }
+    // Resolve Dynamic Strings (.dynstr)
+    if (resolve_dynstr(ctx) != 0) return -1;
+    // Resolve Dynamic Strings (.strtab)
+    if (resolve_strtab(ctx) != 0) return -1;
     return 0;
 }
 
 int resolve_dynstr(ElfContext *ctx) {
     if (!ctx->dynsym_sh) return 0;
     /*
-        The dynamic linking symbol table doesn't store names as strings; it stores offsets.
+       .dynsym
+              This section holds the dynamic linking symbol table. This section is of type SHT_DYNSYM. The attribute used is SHF_ALLOC.
+        .dynstr
+            This section holds strings needed for dynamic linking, most commonly the strings that represent the names associated with symbol table entries.
+            This section is of type SHT_STRTAB. The attribute type used is SHF_ALLOC.
+
+        The dynamic linking symbol table (.dynsym) doesn't store names as strings; it stores offsets.
         Its sh_link field points to the Dynamic String Table section (.dynstr) that holds the actual text for those symbols.
     */
     uint32_t link = ctx->dynsym_sh->sh_link;
@@ -310,6 +327,30 @@ int resolve_dynstr(ElfContext *ctx) {
         Elf64_Shdr *sh = &ctx->s_hdrs[link];
         ctx->dynstr = (const char*)(ctx->data + sh->sh_offset);
         ctx->dynstr_sz = sh->sh_size;
+    }
+    return 0;
+}
+
+int resolve_strtab(ElfContext *ctx) {
+    if (!ctx->symtab_sh) return 0;
+    /*
+       .symtab
+              This section holds a symbol table. If the file has a loadable segment that includes the symbol table,
+              the section's attributes will include the SHF_ALLOC bit.
+              Otherwise, the bit will be off. This section is of type SHT_SYMTAB.
+       .strtab
+              This section holds strings, most commonly the strings that represent the names associated with symbol table entries.
+              If the file has a loadable segment that includes the symbol string table, the section's attributes will include the SHF_ALLOC bit.
+              Otherwise, the bit will be off. This section is of type SHT_STRTAB.
+
+        The symbol table (.symtab) doesn't store names as strings; it stores offsets.
+        Its sh_link field points to the String Table section (.strtab) that holds the actual text for those symbols.
+    */
+    uint32_t link = ctx->symtab_sh->sh_link;
+    if (link < ctx->shnum) {
+        Elf64_Shdr *sh = &ctx->s_hdrs[link];
+        ctx->strtab    = (const char *)(ctx->data + sh->sh_offset);
+        ctx->strtab_sz = sh->sh_size;
     }
     return 0;
 }
@@ -1000,7 +1041,7 @@ void print_relocations(const ElfContext *ctx, Output *out) {
                     look it up by name in the Dynamic Symbol Table (.dynsym)."
                 */
                 SymbolInfo sym;
-                resolve_symbol_info(ctx, sym_idx, &sym);
+                resolve_dynamic_symbol_info(ctx, sym_idx, &sym);
 
                 output_printf(out, "%012" PRIx64 "  %012" PRIx64 " %-17s %016" PRIx64 " %s + %" PRIx64 "\n",
                               rel->r_offset, rel->r_info, get_rela_type_str(type),
@@ -1054,11 +1095,23 @@ const char *get_rela_type_str(uint32_t type) {
     }
 }
 
-void resolve_symbol_info(const ElfContext *ctx, uint32_t sym_idx, SymbolInfo *info) {
+void resolve_dynamic_symbol_info(const ElfContext *ctx, uint32_t sym_idx, SymbolInfo *info) {
     memset(info, 0, sizeof(*info));
-    
     if (!ctx->dynsym_sh || sym_idx >= (ctx->dynsym_sh->sh_size / sizeof(Elf64_Sym))) return;
-
+    /*
+        The function read_special_sections found the section header for the dynamic symbol table
+        and stored it in the context. Its sh_offset member points to the start of the dynamic symbol
+        table. The sym_idx index is used to access an Elf64_Sym element in that table.
+        The same sym_idx index used here for .dynsm[sym_idx] is also used below for .gnu.version[sym_idx];
+        the tables have parallel entries for the symbol string and its version id.
+        The version ID is resolved by walking the .gnu.version_r linked list until finding a Elf64_Vernaux
+        where vna_other equals the version ID, which gives you the string offset for "GLIBC_2.2.5".
+        Example:
+        sym_idx = 1 (e.g., free):
+        .dynsym[1]  → Elf64_Sym  { st_name → "free", st_value = 0, ... }
+        .gnu.version[1] → uint16_t 0x0002  (version ID 2)
+        .gnu.version_r → Elf64_Verneed linked list → Elf64_Vernaux entries → vna_other ID match
+    */
     const Elf64_Sym *sym = (const Elf64_Sym *)(ctx->data + ctx->dynsym_sh->sh_offset) + sym_idx;
     info->value = sym->st_value;
     
@@ -1111,6 +1164,9 @@ const char *get_version_string(const ElfContext *ctx, uint32_t sym_idx) {
         Special IDs:
         0: Local symbol - No versioning.
         1: Global symbol - Unversioned (default).
+        Example of same version ID with either hidden flag value:
+        0x0002  → version 2, not hidden
+        0x8002  → version 2, hidden
      */
     uint16_t ver_idx = ctx->versym[sym_idx] & 0x7FFF;
     if (ver_idx <= 1) {
@@ -1120,6 +1176,11 @@ const char *get_version_string(const ElfContext *ctx, uint32_t sym_idx) {
     /*
         The .gnu.version_r section is a linked list of Elf64_Verneed structures.
         Each Verneed represents a LIBRARY (e.g., "libc.so.6").
+        The offset is initialized to 0 for the start of this linked list.
+        The condition of the while loop accounts for the current offset, always
+        pointing to the start of a Elf64_Verneed struct, and the size needed to fit
+        one of those structs. The function read_special_sections derived verneed_sz
+        from the dynamic symbol section header sh_size.
      */
     uint32_t need_off = 0;
     while (need_off + sizeof(Elf64_Verneed) <= ctx->verneed_sz) {
@@ -1128,14 +1189,19 @@ const char *get_version_string(const ElfContext *ctx, uint32_t sym_idx) {
         /*
             vn->vn_aux is a byte offset from the start of THIS Verneed
             to the first 'Auxiliary' record (Elf64_Vernaux).
+
+            need_off: absolute byte offset of the current Verneed from ctx->verneed
+            vn->vn_aux: byte offset from that Verneed to its first Vernaux
+
             A Vernaux represents a specific VERSION within that library (e.g., "GLIBC_2.34").
          */
         uint32_t aux_off = need_off + vn->vn_aux;
         /*
+            vn->vn_cnt tells us how many Vernaux records this Verneed owns.
             Loop through all version records associated with this specific library.
-            vn->vn_cnt tells us how many versions this library provides.
          */
         for (uint16_t k = 0; k < vn->vn_cnt; k++) {
+            // Bounds check before dereferencing.
             if (aux_off + sizeof(Elf64_Vernaux) > ctx->verneed_sz) break;
             
             const Elf64_Vernaux *vna = (const Elf64_Vernaux *)(ctx->verneed + aux_off);
@@ -1143,11 +1209,14 @@ const char *get_version_string(const ElfContext *ctx, uint32_t sym_idx) {
             /*
                 MATCHING:
                 vna->vna_other is the ID that the loader uses to match symbols.
-                We mask it just like we did the ver_idx.
+                Mirrors the high bit (0x8000) usage as a "hidden" flag from .gnu.version ID.
+                We mask with 0x7FFF to get the actual Version ID.
+                Example of same version ID with either hidden flag value:
+                0x0002  → version 2, not hidden
+                0x8002  → version 2, hidden
              */
             if ((vna->vna_other & 0x7FFF) == ver_idx) {
                 /*
-                    SUCCESS:
                     vna->vna_name is an offset into the .dynstr table.
                     This is where "GLIBC_2.X" is actually stored.
                  */
@@ -1172,6 +1241,172 @@ const char *get_version_string(const ElfContext *ctx, uint32_t sym_idx) {
 
     return NULL;
 }
+
+void print_dynamic_symbols(const ElfContext *ctx, Output *out) {
+    if (!ctx->dynsym_sh) return;
+
+    uint32_t dynsym_count = (uint32_t)(ctx->dynsym_sh->sh_size / sizeof(Elf64_Sym));
+
+    output_printf(out, "Symbol table '.dynsym' contains %u %s:\n",
+                  dynsym_count, dynsym_count == 1 ? "entry" : "entries");
+    output_printf(out, "%5s %-16s %5s %-7s %-6s %-8s %3s %s\n",
+                "Num:", "Value", "Size", "Type", "Bind", "Vis", "Ndx", "Name");
+
+    for (uint32_t i = 0; i < dynsym_count; i++) {
+        const Elf64_Sym *sym = (const Elf64_Sym *)(ctx->data + ctx->dynsym_sh->sh_offset) + i;
+
+        SymbolInfo info;
+        resolve_dynamic_symbol_info(ctx, i, &info);
+
+        char ndx_buf[8];
+        get_sym_ndx_str(sym->st_shndx, ndx_buf, sizeof(ndx_buf));
+
+        uint16_t ver_idx = 0;
+        if (ctx->versym && (uint64_t)i * sizeof(uint16_t) < ctx->versym_sz) {
+            ver_idx = ctx->versym[i] & 0x7FFF;
+        }
+
+        if (ver_idx > 1) {
+            output_printf(out,
+                "%4u: %016" PRIx64 " %5" PRIu64 " %-7s %-6s %-8s %3s %s (%u)\n",
+                i,
+                sym->st_value,
+                sym->st_size,
+                get_sym_type_str(sym->st_info),
+                get_sym_bind_str(sym->st_info),
+                get_sym_vis_str(sym->st_other),
+                ndx_buf,
+                info.name,
+                ver_idx);
+        } else {
+            output_printf(out,
+                "%4u: %016" PRIx64 " %5" PRIu64 " %-7s %-6s %-8s %3s %s\n",
+                i,
+                sym->st_value,
+                sym->st_size,
+                get_sym_type_str(sym->st_info),
+                get_sym_bind_str(sym->st_info),
+                get_sym_vis_str(sym->st_other),
+                ndx_buf,
+                info.name);
+        }
+    }
+    output_printf(out, "\n");
+}
+
+const char *get_sym_type_str(uint8_t info) {
+    switch (ELF64_ST_TYPE(info)) {
+        case STT_NOTYPE:  return "NOTYPE";
+        case STT_OBJECT:  return "OBJECT";
+        case STT_FUNC:    return "FUNC";
+        case STT_SECTION: return "SECTION";
+        case STT_FILE:    return "FILE";
+        case STT_COMMON:  return "COMMON";
+        case STT_TLS:     return "TLS";
+        default:          return "UNKNOWN";
+    }
+}
+
+const char *get_sym_bind_str(uint8_t info) {
+    switch (ELF64_ST_BIND(info)) {
+        case STB_LOCAL:  return "LOCAL";
+        case STB_GLOBAL: return "GLOBAL";
+        case STB_WEAK:   return "WEAK";
+        default:         return "UNKNOWN";
+    }
+}
+
+const char *get_sym_vis_str(uint8_t other) {
+    /*
+        st_other encodes the symbol's visibility, which controls
+        how the symbol is seen by other objects at link/load time.
+        STV_DEFAULT   - Governed by binding (global/weak = externally visible).
+        STV_INTERNAL  - Processor-specific hidden class.
+        STV_HIDDEN    - Not visible outside the defining component.
+        STV_PROTECTED - Visible but cannot be preempted/overridden.
+    */
+    switch (ELF64_ST_VISIBILITY(other)) {
+        case STV_DEFAULT:   return "DEFAULT";
+        case STV_INTERNAL:  return "INTERNAL";
+        case STV_HIDDEN:    return "HIDDEN";
+        case STV_PROTECTED: return "PROTECTED";
+        default:            return "UNKNOWN";
+    }
+}
+
+void get_sym_ndx_str(uint16_t shndx, char *buf, size_t buf_sz) {
+    /*
+        st_shndx is usually a normal section index, but a few magic
+        values carry special meaning:
+        SHN_UNDEF   (0)      - Symbol is undefined; must be resolved at link time.
+        SHN_ABS     (0xfff1) - Absolute value; not affected by relocation.
+        SHN_COMMON  (0xfff2) - Unallocated C-style common block (BSS-like).
+        SHN_XINDEX  (0xffff) - Actual index lives in SHT_SYMTAB_SHNDX table.
+                               (Used when section count exceeds 16-bit range.)
+    */
+    switch (shndx) {
+        case SHN_UNDEF:  snprintf(buf, buf_sz, "UND"); break;
+        case SHN_ABS:    snprintf(buf, buf_sz, "ABS"); break;
+        case SHN_COMMON: snprintf(buf, buf_sz, "COM"); break;
+        case SHN_XINDEX: snprintf(buf, buf_sz, "XID"); break;
+        default:         snprintf(buf, buf_sz, "%3u", shndx); break;
+    }
+}
+
+void print_symbols(const ElfContext *ctx, Output *out) {
+    if (!ctx->symtab_sh) return;
+
+    uint32_t symtab_count = (uint32_t)(ctx->symtab_sh->sh_size / sizeof(Elf64_Sym));
+
+    output_printf(out, "Symbol table '.symtab' contains %u %s:\n",
+                  symtab_count, symtab_count == 1 ? "entry" : "entries");
+    output_printf(out, "%5s %-16s %5s %-7s %-6s %-8s %3s %s\n",
+                "Num:", "Value", "Size", "Type", "Bind", "Vis", "Ndx", "Name");
+
+    for (uint32_t i = 0; i < symtab_count; i++) {
+        const Elf64_Sym *sym = (const Elf64_Sym *)(ctx->data + ctx->symtab_sh->sh_offset) + i;
+
+        SymbolInfo info;
+        resolve_symbol_info(ctx, i, &info);
+
+        char ndx_buf[8];
+        get_sym_ndx_str(sym->st_shndx, ndx_buf, sizeof(ndx_buf));
+
+        output_printf(out,
+            "%4u: %016" PRIx64 " %5" PRIu64 " %-7s %-6s %-8s %3s %s\n",
+            i,
+            sym->st_value,
+            sym->st_size,
+            get_sym_type_str(sym->st_info),
+            get_sym_bind_str(sym->st_info),
+            get_sym_vis_str(sym->st_other),
+            ndx_buf,
+            info.name);
+    }
+    output_printf(out, "\n");
+}
+
+void resolve_symbol_info(const ElfContext *ctx, uint32_t sym_idx, SymbolInfo *info) {
+    memset(info, 0, sizeof(*info));
+    if (!ctx->symtab_sh || sym_idx >= (ctx->symtab_sh->sh_size / sizeof(Elf64_Sym))) return;
+    /*
+        The function read_special_sections found the section header for the symbol table
+        and stored it in the context. Its sh_offset member points to the start of the symbol
+        table. The sym_idx index is used to access an Elf64_Sym element in that table, .symtab[sym_idx].
+        The same sym_idx index used here for  is also used below for .gnu.version[sym_idx];
+    */
+    const Elf64_Sym *sym = (const Elf64_Sym *)(ctx->data + ctx->symtab_sh->sh_offset) + sym_idx;
+    info->value = sym->st_value;
+
+    // Safety check for string table index
+    if (sym->st_name < ctx->strtab_sz) {
+        snprintf(info->full_name, sizeof(info->full_name), "%s", ctx->strtab + sym->st_name);
+    } else {
+        info->full_name[0] = '\0';
+    }
+    info->name = info->full_name;
+}
+
 
 void elf_context_free(ElfContext *ctx) {
     if (!ctx) return;

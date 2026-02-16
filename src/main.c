@@ -1,7 +1,7 @@
 #include <stdio.h>
-#include "platform/fs.h"
 #include "format/format.h"
 #include "output/output.h"
+#include "platform/fs.h"
 
 int main(int argc, char **argv) {
     if (argc < 2) {

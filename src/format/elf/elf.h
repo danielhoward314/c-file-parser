@@ -1,8 +1,10 @@
 #ifndef ELF_H
 #define ELF_H
 
-#include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "output/output.h"
 
 #define LABEL_WIDTH 34
 
@@ -553,6 +555,73 @@ enum {
 #define ELF64_R_TYPE(i)			((i) & 0xffffffff)
 #define ELF64_R_INFO(sym,type)		((((Elf64_Xword) (sym)) << 32) + (type))
 
+/* Legal values for ST_TYPE subfield of st_info (symbol type).  */
+
+#define STT_NOTYPE	0		/* Symbol type is unspecified */
+#define STT_OBJECT	1		/* Symbol is a data object */
+#define STT_FUNC	2		/* Symbol is a code object */
+#define STT_SECTION	3		/* Symbol associated with a section */
+#define STT_FILE	4		/* Symbol's name is file name */
+#define STT_COMMON	5		/* Symbol is a common data object */
+#define STT_TLS		6		/* Symbol is thread-local data object*/
+#define	STT_NUM		7		/* Number of defined types.  */
+#define STT_LOOS	10		/* Start of OS-specific */
+#define STT_GNU_IFUNC	10		/* Symbol is indirect code object */
+#define STT_HIOS	12		/* End of OS-specific */
+#define STT_LOPROC	13		/* Start of processor-specific */
+#define STT_HIPROC	15		/* End of processor-specific */
+
+/* How to extract and insert information held in the st_info field.  */
+
+#define ELF32_ST_BIND(val)		(((unsigned char) (val)) >> 4)
+#define ELF32_ST_TYPE(val)		((val) & 0xf)
+#define ELF32_ST_INFO(bind, type)	(((bind) << 4) + ((type) & 0xf))
+
+/* Both Elf32_Sym and Elf64_Sym use the same one-byte st_info field.  */
+#define ELF64_ST_BIND(val)		ELF32_ST_BIND (val)
+#define ELF64_ST_TYPE(val)		ELF32_ST_TYPE (val)
+#define ELF64_ST_INFO(bind, type)	ELF32_ST_INFO ((bind), (type))
+
+/* Legal values for ST_BIND subfield of st_info (symbol binding).  */
+
+#define STB_LOCAL	0		/* Local symbol */
+#define STB_GLOBAL	1		/* Global symbol */
+#define STB_WEAK	2		/* Weak symbol */
+#define	STB_NUM		3		/* Number of defined types.  */
+#define STB_LOOS	10		/* Start of OS-specific */
+#define STB_GNU_UNIQUE	10		/* Unique symbol.  */
+#define STB_HIOS	12		/* End of OS-specific */
+#define STB_LOPROC	13		/* Start of processor-specific */
+#define STB_HIPROC	15		/* End of processor-specific */
+
+/* Legal values for ST_TYPE subfield of st_info (symbol type).  */
+
+#define STT_NOTYPE	0		/* Symbol type is unspecified */
+#define STT_OBJECT	1		/* Symbol is a data object */
+#define STT_FUNC	2		/* Symbol is a code object */
+#define STT_SECTION	3		/* Symbol associated with a section */
+#define STT_FILE	4		/* Symbol's name is file name */
+#define STT_COMMON	5		/* Symbol is a common data object */
+#define STT_TLS		6		/* Symbol is thread-local data object*/
+#define	STT_NUM		7		/* Number of defined types.  */
+#define STT_LOOS	10		/* Start of OS-specific */
+#define STT_GNU_IFUNC	10		/* Symbol is indirect code object */
+#define STT_HIOS	12		/* End of OS-specific */
+#define STT_LOPROC	13		/* Start of processor-specific */
+#define STT_HIPROC	15		/* End of processor-specific */
+
+/* How to extract and insert information held in the st_other field.  */
+#define ELF32_ST_VISIBILITY(o)	((o) & 0x03)
+
+/* For ELF64 the definitions are the same.  */
+#define ELF64_ST_VISIBILITY(o)	ELF32_ST_VISIBILITY (o)
+
+/* Symbol visibility specification encoded in the st_other field.  */
+#define STV_DEFAULT	0		/* Default symbol visibility rules */
+#define STV_INTERNAL	1		/* Processor specific hidden class */
+#define STV_HIDDEN	2		/* Sym unavailable in other modules */
+#define STV_PROTECTED	3		/* Not preemptible, not exported */
+
 /* Types for signed and unsigned 32-bit quantities.  */
 typedef uint32_t Elf32_Word;
 typedef	int32_t  Elf32_Sword;
@@ -774,6 +843,8 @@ int read_special_sections(ElfContext *ctx);
 
 int resolve_dynstr(ElfContext *ctx);
 
+int resolve_strtab(ElfContext *ctx);
+
 int read_dynamic_info(ElfContext *ctx);
 
 size_t vaddr_to_offset(uint64_t vaddr, Elf64_Phdr *phdrs, uint32_t phnum);
@@ -830,9 +901,23 @@ void print_relocations(const ElfContext *ctx, Output *out);
 
 const char *get_rela_type_str(uint32_t type);
 
-void resolve_symbol_info(const ElfContext *ctx, uint32_t sym_idx, SymbolInfo *info);
+void resolve_dynamic_symbol_info(const ElfContext *ctx, uint32_t sym_idx, SymbolInfo *info);
 
 const char *get_version_string(const ElfContext *ctx, uint32_t sym_idx);
+
+void print_dynamic_symbols(const ElfContext *ctx, Output *out);
+
+const char *get_sym_type_str(uint8_t info);
+
+const char *get_sym_bind_str(uint8_t info);
+
+const char *get_sym_vis_str(uint8_t other);
+
+void get_sym_ndx_str(uint16_t shndx, char *buf, size_t buf_sz);
+
+void print_symbols(const ElfContext *ctx, Output *out);
+
+void resolve_symbol_info(const ElfContext *ctx, uint32_t sym_idx, SymbolInfo *info);
 
 void elf_context_free(ElfContext *ctx);
 

@@ -1,5 +1,5 @@
-#include "platform/windows/fs_windows.h"
 #include "platform/fs.h"
+#include "platform/windows/fs_windows.h"
 
 int fs_map_file(const char *path, FileMapping *out) {
     HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ,

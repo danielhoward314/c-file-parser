@@ -1,5 +1,6 @@
 #ifndef OUTPUT_H
 #define OUTPUT_H
+
 #include <stdarg.h>
 
 typedef struct Output {

@@ -450,6 +450,7 @@ int read_dynamic_info(ElfContext *ctx) {
 
     if (vaddr && ctx->dynstr_sz) {
         size_t off = vaddr_to_offset(vaddr, ctx->p_hdrs, ctx->phnum);
+        // `(size_t)-1` is a sentinel value to signal the mapping was not found in file
         if (off != (size_t)-1 && off + ctx->dynstr_sz <= ctx->size) {
             ctx->dynstr = (const char *)(ctx->data + off);
         }
@@ -458,6 +459,15 @@ int read_dynamic_info(ElfContext *ctx) {
 }
 
 size_t vaddr_to_offset(uint64_t vaddr, Elf64_Phdr *phdrs, uint32_t phnum) {
+    /*
+        the sentinel value `(size_t)-1` signals the virtual address was not found
+        in the file. Used for invalid input, .bss variables that will exist in memory
+        but do not exist in the file, or a virtual address not found in the segment
+        of any PT_LOAD.
+
+        The type size_t is unsigned. The cast of -1 to a size_t results in the largest
+        possible size_t value, due to the wraparound behavior of two's complement.
+    */
     if (!phdrs || phnum == 0) {
         return (size_t)-1;
     }

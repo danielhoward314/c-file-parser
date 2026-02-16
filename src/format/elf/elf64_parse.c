@@ -1,4 +1,3 @@
-// #include <elf.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -27,8 +26,12 @@ int elf_parse(const uint8_t *data, size_t size, Output *out) {
     print_relocations(&elf_ctx, out);
     print_dynamic_symbols(&elf_ctx, out);
     print_symbols(&elf_ctx, out);
+    print_gnu_hash_histogram(&elf_ctx, out);
     print_gnu_version_symbols_section(&elf_ctx, out);
     print_gnu_version_needed_symbols_section(&elf_ctx, out);
+    print_note_section(&elf_ctx, out, elf_ctx.note_gnu_property_sh);
+    print_note_section(&elf_ctx, out, elf_ctx.note_gnu_build_id_sh);
+    print_note_section(&elf_ctx, out, elf_ctx.note_abi_tag_sh);
 
     elf_context_free(&elf_ctx);
     return 0;
@@ -247,7 +250,7 @@ int read_special_sections(ElfContext *ctx) {
         Elf64_Shdr *sh = &ctx->s_hdrs[i];
 
         switch (sh->sh_type) {
-            case SHT_STRTAB:
+            case SHT_STRTAB: {
                 /*
                     .shstrtab / .strtab
                         This section holds null-terminated character sequences (strings). 
@@ -260,8 +263,8 @@ int read_special_sections(ElfContext *ctx) {
                     ctx->shstrtab_sz = sh->sh_size;
                 }
                 break;
-
-            case SHT_DYNSYM:
+            }
+            case SHT_DYNSYM: {
                 /*
                     .dynsym
                         This section holds the dynamic linking symbol table, which is smaller
@@ -270,8 +273,8 @@ int read_special_sections(ElfContext *ctx) {
                 */
                 ctx->dynsym_sh = sh;
                 break;
-
-            case SHT_SYMTAB:
+            }
+            case SHT_SYMTAB: {
                 /*
                     .symtab
                         This section holds a complete symbol table, usually for debugging
@@ -281,8 +284,18 @@ int read_special_sections(ElfContext *ctx) {
                 ctx->symtab_sh = sh;
                 ctx->strtab_sz = sh->sh_size;
                 break;
-
-            case SHT_GNU_versym:
+            }
+            case SHT_GNU_HASH: {
+                /*
+                    .gnu.hash
+                        This section holds a symbol hash table.
+                        This section is of type SHT_GNU_HASH.
+                        The attribute used is SHF_ALLOC.
+                */
+                ctx->hash_sh = sh;
+                break;
+            }
+            case SHT_GNU_versym: {
                 /*
                     .gnu.version
                         This section holds the symbol version table, an array of 16-bit
@@ -293,8 +306,8 @@ int read_special_sections(ElfContext *ctx) {
                 ctx->versym = (const uint16_t *)(ctx->data + sh->sh_offset);
                 ctx->versym_sz = sh->sh_size;
                 break;
-
-            case SHT_GNU_verneed:
+            }
+            case SHT_GNU_verneed: {
                 /*
                     .gnu.version_r
                         This section holds the version requirements for symbols provided
@@ -305,12 +318,33 @@ int read_special_sections(ElfContext *ctx) {
                 ctx->verneed = (ctx->data + sh->sh_offset);
                 ctx->verneed_sz = sh->sh_size;
                 break;
+            }
         }
     }
     // Resolve Dynamic Strings (.dynstr)
     if (resolve_dynstr(ctx) != 0) return -1;
     // Resolve Dynamic Strings (.strtab)
     if (resolve_strtab(ctx) != 0) return -1;
+    /*
+        The SHT_NOTE section header type handling is done in a second pass.
+        This is done because distinguishing between various the SHT_NOTE sections
+        depends on .shstrtab being populated for their section names,
+        which may or may not be the case when these types are seen during the first pass.
+    */
+    for (uint32_t i = 0; i < ctx->shnum; i++) {
+        Elf64_Shdr *sh = &ctx->s_hdrs[i];
+        if (sh->sh_type != SHT_NOTE) {
+            continue;
+        }
+        const char *name = get_section_name(ctx, sh->sh_name);
+        if (strcmp(name, ".note.gnu.property") == 0) {
+            ctx->note_gnu_property_sh = sh;
+        } else if (strcmp(name, ".note.gnu.build-id") == 0) {
+            ctx->note_gnu_build_id_sh = sh;
+        } else if (strcmp(name, ".note.ABI-tag") == 0) {
+            ctx->note_abi_tag_sh = sh;
+        }
+    }
     return 0;
 }
 
@@ -1415,6 +1449,195 @@ void resolve_symbol_info(const ElfContext *ctx, uint32_t sym_idx, SymbolInfo *in
     info->name = info->full_name;
 }
 
+void print_gnu_hash_histogram(const ElfContext *ctx, Output *out) {
+    const Elf64_Shdr *hash_sh = ctx->hash_sh;
+    if (!hash_sh) return;
+    /*
+        The .gnu.hash section is a hash table structure for fast symbol lookup during dynamic linking.
+        Layout: header (4 uint32_t values), bloom filter, buckets array, chain array.
+
+        Header fields:
+        - nbuckets: Number of hash buckets
+        - symoffset: First symbol index covered by the hash table
+        - bloom_size: Number of 64-bit bloom filter words
+        - bloom_shift: Bloom filter hash shift value
+    */
+    const uint32_t *data = (const uint32_t *)(ctx->data + hash_sh->sh_offset);
+    uint32_t nbuckets   = data[0];
+    uint32_t symoffset  = data[1];
+    uint32_t bloom_size = data[2];
+    // uint32_t bloom_shift = data[3]; /* unneeded, for illustration of layout */
+
+    /*
+        Navigate through the structure using typed pointers.
+        Cast first, then navigate pattern - each pointer type determines the stride.
+
+        header: Start of the section (4 uint32_t: nbuckets, symoffset, bloom_size, bloom_shift)
+        bloom: Bloom filter array (bloom_size uint64_t entries)
+        buckets: Hash bucket array (nbuckets uint32_t entries, each is 0 or an index into .dynsym)
+        chain: Hash chain array (remaining uint32_t entries, one per hashed symbol)
+    */
+    const uint32_t *header  = data;
+    const uint64_t *bloom   = (const uint64_t *)(header + 4);
+    const uint32_t *buckets = (const uint32_t *)(bloom + bloom_size);
+    const uint32_t *chain   = buckets + nbuckets;
+
+    /*
+        Compute chain length for each bucket.
+        Each bucket either points to 0 (empty) or an index into .dynsym.
+        The chain array stores consecutive symbol indices for each bucket.
+        The low bit of each chain entry is used as an end-of-chain marker (1 = last in chain).
+    */
+    uint32_t *lengths = (uint32_t *)malloc(nbuckets * sizeof(uint32_t));
+    if (!lengths) return;
+    for (uint32_t i = 0; i < nbuckets; i++) {
+        uint32_t len = 0;
+        uint32_t idx = buckets[i];
+
+        if (idx >= symoffset) {
+            /*
+                Walk the chain starting at this bucket's index.
+
+                The bucket points to an index into .dynsym. Symbols with indices
+                below symoffset are not covered by the hash table, so we only
+                process if idx >= symoffset.
+
+                The chain array is zero-indexed from symoffset, so:
+                - chain[0] corresponds to .dynsym symbol at index symoffset
+                - chain[idx - symoffset] gives us the hash value for .dynsym[idx]
+
+                The hash value's low bit serves dual purpose:
+                - Bit 0 = 1: end of chain marker (this is the last symbol in the bucket)
+                - Bit 0 = 0: chain continues to the next consecutive index
+
+                So symbols that hash to the same bucket are stored consecutively
+                in .dynsym, and we count them until we hit the end marker.
+
+                Example chain walk with symoffset=5, buckets[i]=7:
+                    idx=7: chain[7-5]=chain[2], low bit is 0, len becomes 1, idx becomes 8
+                    idx=8: chain[8-5]=chain[3], low bit is 1 (end marker), len becomes 2, break
+                Result: this bucket has a chain of length 2 (symbols at indices 7 and 8)
+            */
+            while (idx >= symoffset) {
+                len++;
+                if (chain[idx - symoffset] & 1) break;  // low bit = end marker
+                idx++;
+            }
+        }
+        lengths[i] = len;
+    }
+    /*
+        Build histogram: map from chain length to count of buckets with that length.
+
+        Example visualization with nbuckets=5:
+            lengths[] = {0, 1, 1, 2, 0}  (chain length for each bucket)
+
+        We want to count how many buckets have each length:
+            Length 0: 2 buckets (buckets[0] and buckets[4])
+            Length 1: 2 buckets (buckets[1] and buckets[2])
+            Length 2: 1 bucket  (buckets[3])
+
+        So histogram[] will be: {2, 2, 1}
+            histogram[0] = 2  (two buckets with length 0)
+            histogram[1] = 2  (two buckets with length 1)
+            histogram[2] = 1  (one bucket with length 2)
+    */
+    uint32_t max_len = 0;
+    for (uint32_t i = 0; i < nbuckets; i++) {
+        if (lengths[i] > max_len) max_len = lengths[i];
+    }
+    /*
+        Allocate histogram array sized to hold counts for lengths 0 through max_len.
+        Index is the chain length, value is the count of buckets with that length.
+        calloc zero-initializes, so all counts start at 0.
+    */
+    uint32_t *histogram = (uint32_t *)calloc(max_len + 1, sizeof(uint32_t));
+    if (!histogram) {
+        free(lengths);
+        return;
+    }
+    /*
+        Populate histogram by using each bucket's chain length as an index.
+        lengths[i] tells us the chain length of bucket i.
+        We increment histogram[that_length] to count one more bucket with that length.
+
+        Example iteration with lengths[] = {0, 1, 1, 2, 0}:
+            i=0: lengths[0]=0, so histogram[0]++ → histogram[0] becomes 1
+            i=1: lengths[1]=1, so histogram[1]++ → histogram[1] becomes 1
+            i=2: lengths[2]=1, so histogram[1]++ → histogram[1] becomes 2
+            i=3: lengths[3]=2, so histogram[2]++ → histogram[2] becomes 1
+            i=4: lengths[4]=0, so histogram[0]++ → histogram[0] becomes 2
+        Result: histogram[] = {2, 2, 1}
+    */
+    for (uint32_t i = 0; i < nbuckets; i++) {
+        histogram[lengths[i]]++;
+    }
+
+    /*
+        Print the histogram showing hash table quality.
+
+        For each chain length, we show:
+        - Length: the chain length value
+        - Number: how many buckets have this length (from histogram)
+        - % of total: what percentage of all buckets have this length
+        - Coverage: cumulative percentage of symbols accounted for
+
+        Coverage calculation:
+            Each bucket of length L contains L symbols.
+            cumulative tracks total symbols seen so far across all lengths ≤ current.
+            coverage = (cumulative / total_symbols) × 100
+
+        Example with histogram[] = {2, 2, 1} and total_symbols = 4:
+            Length 0: 2 buckets, 0 symbols total → cumulative=0, coverage=0%
+            Length 1: 2 buckets, 2 symbols total → cumulative=2, coverage=50%
+            Length 2: 1 bucket,  2 symbols total → cumulative=4, coverage=100%
+    */
+    output_printf(out, "Histogram for '.gnu.hash' bucket list length (total of %u buckets):\n",
+                  nbuckets);
+    output_printf(out, " Length  Number     %% of total  Coverage\n");
+    /*
+        Calculate total_symbols: sum of all chain lengths.
+        This tells us how many symbols are covered by the hash table.
+    */
+    uint32_t cumulative = 0;
+    uint32_t total_symbols = 0;
+    for (uint32_t i = 0; i < nbuckets; i++) {
+        total_symbols += lengths[i];
+    }
+    /*
+        Print one row per chain length that has at least one bucket.
+        Skip lengths with histogram[len] == 0 (no buckets of that length).
+    */
+    for (uint32_t len = 0; len <= max_len; len++) {
+        if (histogram[len] == 0) continue;
+        /*
+            Add this length's contribution to the running total.
+            len * histogram[len] = (chain length) × (number of buckets with that length)
+                                 = total symbols in all buckets of this length
+        */
+        cumulative += len * histogram[len];
+        double pct = (100.0 * (double)histogram[len]) / (double)nbuckets;
+
+        output_printf(out, " %6u  %-10u (%5.1f%%)", len, histogram[len], pct);
+
+        /*
+            Coverage is only meaningful for non-empty buckets (len > 0).
+            Empty buckets (len=0) contribute no symbols, so coverage stays at 0%.
+            For len > 0, coverage shows the cumulative percentage of symbols
+            accounted for by buckets of length ≤ current length.
+        */
+        if (len > 0 && total_symbols > 0) {
+            double coverage = (100.0 * (double)cumulative) / (double)total_symbols;
+            output_printf(out, "    %5.1f%%", coverage);
+        }
+        output_printf(out, "\n");
+    }
+    output_printf(out, "\n");
+
+    free(histogram);
+    free(lengths);
+}
+
 void print_gnu_version_symbols_section(ElfContext *ctx, Output *out) {
     if (!ctx->versym || !ctx->versym_sh) return;
 
@@ -1451,6 +1674,7 @@ void print_gnu_version_symbols_section(ElfContext *ctx, Output *out) {
             output_printf(out, "\n");
         }
     }
+    output_printf(out, "\n");
 }
 
 void print_gnu_version_needed_symbols_section(ElfContext *ctx, Output *out) {
@@ -1485,7 +1709,96 @@ void print_gnu_version_needed_symbols_section(ElfContext *ctx, Output *out) {
             if (vna->vna_next == 0) break;
             aux_off += vna->vna_next;
         }
+        output_printf(out, "\n");
         if (vn->vn_next == 0) break;
+    }
+}
+
+void print_note_section(const ElfContext *ctx, Output *out, const Elf64_Shdr *sh) {
+    /*
+        Notes (Nhdr)
+            ELF notes allow for appending arbitrary information for the system to use.
+            They are largely used by core files (e_type of ET_CORE), but many projects define
+            their own set of extensions. For example, the GNU tool chain uses ELF notes to pass information from the linker to the C library.
+
+            Note sections contain a series of notes (Elf64_Nhdr).
+            Each note is followed by the name field (whose length is defined in n_namesz) and
+            then by the descriptor field (whose length is defined in n_descsz) and whose starting address has a 4 byte alignment.
+            Neither field is defined in the note struct due to their arbitrary lengths.
+    */
+    if (!sh) return;
+
+    output_printf(out, "Displaying notes found in: %s\n", get_section_name(ctx, sh->sh_name));
+    output_printf(out, "  %-20s %-10s\tDescription\n", "Owner", "Data size");
+
+    uint32_t off = 0;
+    while (off + sizeof(Elf64_Nhdr) <= sh->sh_size) {
+        const Elf64_Nhdr *nhdr = (const Elf64_Nhdr *)(ctx->data + sh->sh_offset + off);
+        const char *name = (const char *)(ctx->data + sh->sh_offset + off + sizeof(Elf64_Nhdr));
+        const uint8_t *desc = (const uint8_t *)(ctx->data + sh->sh_offset + off + sizeof(Elf64_Nhdr) + ALIGN4(nhdr->n_namesz));
+        output_printf(out, "  %-20s 0x%08x\t%s\n", 
+                      name, 
+                      nhdr->n_descsz,
+                      get_note_type_string(nhdr->n_type));
+
+        switch (nhdr->n_type) {
+            case NT_GNU_BUILD_ID: {
+                output_printf(out, "    Build ID: ");
+                for (uint32_t i = 0; i < nhdr->n_descsz; i++) {
+                    output_printf(out, "%02x", desc[i]);
+                }
+                output_printf(out, "\n");
+                break;
+            }
+            case NT_GNU_ABI_TAG: {
+                if (nhdr->n_descsz >= 16) {
+                    const uint32_t *abi = (const uint32_t *)desc;
+                    const char *os_name = (abi[0] == 0) ? "Linux" : "Unknown";
+                    output_printf(out, "    OS: %s, ABI: %u.%u.%u\n",
+                                  os_name, abi[1], abi[2], abi[3]);
+                }
+                break;
+            }
+            case NT_GNU_PROPERTY_TYPE_0: {
+                print_gnu_properties(out, desc, nhdr->n_descsz);
+                break;
+            }
+        }
+        output_printf(out, "\n");
+        off += (uint32_t)(sizeof(Elf64_Nhdr) + ALIGN4(nhdr->n_namesz) + ALIGN4(nhdr->n_descsz));
+    }
+}
+
+const char *get_note_type_string(uint32_t type) {
+    switch (type) {
+        case NT_GNU_BUILD_ID:        return "NT_GNU_BUILD_ID (unique build ID bitstring)";
+        case NT_GNU_ABI_TAG:         return "NT_GNU_ABI_TAG (ABI version tag)";
+        case NT_GNU_PROPERTY_TYPE_0: return "NT_GNU_PROPERTY_TYPE_0";
+        default:                     return "UNKNOWN";
+    }
+}
+
+void print_gnu_properties(Output *out, const uint8_t *data, uint32_t size) {
+    uint32_t off = 0;
+    while (off + 8 <= size) {
+        uint32_t pr_type = *(const uint32_t *)(data + off);
+        uint32_t pr_datasz = *(const uint32_t *)(data + off + 4);
+        const uint8_t *pr_data = data + off + 8;
+
+        if (pr_type == GNU_PROPERTY_X86_FEATURE_1_AND) { // 0xc0000002
+            uint32_t flags = *(const uint32_t *)pr_data;
+            output_printf(out, "      Properties: x86 feature:");
+            if (flags & 0x1) output_printf(out, " IBT");
+            if (flags & 0x2) output_printf(out, " SHSTK");
+            output_printf(out, "\n");
+        } else if (pr_type == GNU_PROPERTY_X86_ISA_1_NEEDED) { // 0xc0008002
+            uint32_t isa = *(const uint32_t *)pr_data;
+            output_printf(out, "\tx86 ISA needed: ");
+            if (isa & 0x1) output_printf(out, "x86-64-baseline");
+            output_printf(out, "\n");
+        }
+
+        off += 8 + ALIGN4(pr_datasz);
     }
 }
 

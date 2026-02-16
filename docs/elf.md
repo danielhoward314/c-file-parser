@@ -152,6 +152,8 @@ resulting address is a null-terminated sequence of characters. This is done beca
 like `.text`, `.data`, `.bss`, and `.rodata` have variable lengths; storing their names in a
 separate string table allows the format to keep section headers the same size.
 
+---
+
 ### Program Header Table
 
 From cpu.land:
@@ -217,6 +219,8 @@ length in the file, the extra memory will be filled with zeroes. This is benefic
 that might want a static segment of memory to use at runtime; these empty segments of memory are
 typically called BSS segments.
 
+---
+
 ### Section Header Table
 
 From cpu.land:
@@ -277,6 +281,8 @@ typedef struct
     application programs.  Section types between `SHT_LOUSER` and `SHT_HIUSER` may be used by the
     application, without conflicting with current or future system-defined section types.
 
+---
+
 ### Section to Segment Mapping
 
 While the program header table and the section header table are two different maps of the same territory, they are not disconnected. A segment is essentially a collection of one or more sections that share the same runtime attributes (like memory permissions).
@@ -323,7 +329,7 @@ bool is_section_in_segment(const Elf64_Shdr *sh, const Elf64_Phdr *ph) {
 }
 ```
 
-### Why One Segment Contains Many Sections
+#### Why One Segment Contains Many Sections
 
 This mapping reveals the "coarseness" of segments. Because memory is mapped in pages (usually 4KB), the linker packs sections with similar permissions together to save space and reduce the number of memory mappings the kernel has to perform.
 
@@ -339,17 +345,67 @@ Conversely, a "Read/Write" `PT_LOAD` segment might contain:
 * `.data`: Initialized global variables.
 * `.bss`: Uninitialized global variables (which occupy `p_memsz` but not `p_filesz`).
 
-### Section vs. Segment Attributes
+#### Section vs. Segment Attributes
 
 | Attribute | Section Header (`sh_flags`) | Program Header (`p_flags`) |
 | --- | --- | --- |
 | **Read Only** | `SHF_ALLOC` | `PF_R` |
-| **Read/Write** | `SHF_ALLOC | SHF_WRITE` |
-| **Read/Execute** | `SHF_ALLOC | SHF_EXECINSTR` |
+| **Read/Write** | `SHF_ALLOC` | `SHF_WRITE` |
+| **Read/Execute** | `SHF_ALLOC` | `SHF_EXECINSTR` |
 
 By analyzing the mapping, you can see how the fine-grained logical divisions of the compiler (Sections) are translated into the coarse-grained physical requirements of the Operating System (Segments).
 
-Would you like me to help you format the relocation section or add a table for the common `e_machine` architecture types?
+---
+
+### The Dynamic Section (`.dynamic`)
+
+While the Program Header Table tells the kernel how to load the file, the Dynamic Section tells the **Dynamic Linker** (the interpreter specified in `PT_INTERP`) how to link the program at runtime.
+
+It is essentially an array of structures consisting of a "Tag" and a "Value." The tag defines how to interpret the value.
+
+```c
+typedef struct {
+    Elf64_Sxword d_tag;   /* Dynamic entry type */
+    union {
+        Elf64_Xword d_val; /* Integer value */
+        Elf64_Addr  d_ptr; /* Program virtual address */
+    } d_un;
+} Elf64_Dyn;
+
+```
+
+#### Categories of Dynamic Entries
+
+The entries in the dynamic section generally fall into one of the following categories:
+
+* **Dependencies (`DT_NEEDED`)**: These contain offsets into the dynamic string table (`.dynstr`) that name the libraries required by this binary (e.g., `libc.so.6`).
+* **Table Pointers (`DT_STRTAB`, `DT_SYMTAB`, `DT_RELA`)**: These provide the **Virtual Addresses** of the string table, symbol table, and relocation tables.
+* **Table Sizes (`DT_STRSZ`, `DT_RELASZ`)**: These provide the sizes (in bytes) of the corresponding tables.
+* **Lifecycle Hooks (`DT_INIT`, `DT_FINI`)**: Pointers to functions that must be executed when the program starts or exits.
+* **Flags (`DT_FLAGS`, `DT_FLAGS_1`)**: State markers that tell the linker to use specific behaviors, such as `BIND_NOW` (resolve all symbols immediately) or `PIE` (Position Independent Executable).
+* **Termination (`DT_NULL`)**: A mandatory entry with a tag of 0 that marks the end of the dynamic array.
+
+---
+
+#### Data Interpretation and Logic
+
+One of the complexities of parsing the dynamic section is that the values are polymorphic. Depending on the tag, the parser must treat the `d_un` union differently:
+
+| Tag Type | Field Used | Meaning | Example |
+| --- | --- | --- | --- |
+| **String** | `d_val` | Offset into `.dynstr` | `DT_NEEDED` (Shared library name) |
+| **Address** | `d_ptr` | Virtual Address in RAM | `DT_SYMTAB` (Start of symbol table) |
+| **Value** | `d_val` | Constant or Size | `DT_RELAENT` (Size of one rela entry) |
+
+#### Resolving Strings
+
+Because the dynamic section only provides an offset for strings, the parser must first locate the string table (`DT_STRTAB`) and its size (`DT_STRSZ`). When the parser encounters a `DT_NEEDED` tag, it adds the value to the base address of the string table to find the null-terminated library name.
+
+#### Virtual Address vs. File Offset
+
+Note that the addresses provided in the dynamic section (like `DT_SYMTAB`) are **Virtual Addresses**. To read these tables from a file on disk, the parser must use the `vaddr_to_offset` translation logic by cross-referencing the `PT_LOAD` segments.
+
+---
 
 ### Relocation Sections
 
@@ -385,6 +441,144 @@ Relocations fall into two primary categories based on whether they point to inte
 In most modern ELF files, relocations are split into two sections to optimize the loading process:
 - `.rela.dyn`: Contains relocations for global variables and internal data pointers. These are usually resolved by the dynamic linker immediately at startup.
 - `.rela.plt`: Contains relocations for function calls. These point to the Procedure Linkage Table (PLT) and are often resolved "lazily"—the linker only finds the address of the function the first time it is actually called by the program.
+
+---
+
+### Symbol Tables (`.dynsym` and `.symtab`)
+
+ELF files use symbol tables to associate names (strings) with locations (addresses) in the binary. A symbol might represent a function, a global variable, or a source file reference. In a typical dynamically linked executable, you will find two distinct symbol tables: `.dynsym` and `.symtab`.
+
+#### .dynsym (Dynamic Symbol Table)
+
+The `.dynsym` table is **essential for execution**. It contains the minimal set of symbols needed for runtime dynamic linking.
+
+* **Runtime Dependency**: The dynamic linker reads this table to resolve references to external libraries (like `malloc` or `printf`).
+* **Memory Residency**: Because the linker needs it at runtime, `.dynsym` is marked with the `SHF_ALLOC` flag and is allocated a spot in a `PT_LOAD` segment.
+* **Size**: Usually much smaller than `.symtab` to keep the runtime footprint light.
+
+#### .symtab (Static Symbol Table)
+
+The `.symtab` table is **essential for debugging and linking**, but not for running.
+
+* **Development Use**: It contains every symbol from the source code, including local variables and functions used for static linking.
+* **Non-Allocated**: It is typically not loaded into memory when the program runs.
+* **Stripping**: This is the table that is removed when you run the `strip` command on a binary. Removing it reduces file size but makes debugging (via `gdb` or `objdump`) much harder as you lose the names of internal functions.
+
+---
+
+### Symbol Structure
+
+Each entry in both tables is an `Elf64_Sym` structure (24 bytes):
+
+```c
+typedef struct {
+    uint32_t      st_name;  /* Index into the string table (.strtab or .dynstr) */
+    unsigned char st_info;  /* Type and Binding (packed) */
+    unsigned char st_other; /* Visibility (usually 0 or STV_HIDDEN) */
+    uint16_t      st_shndx; /* Section index where the symbol is defined */
+    Elf64_Addr    st_value; /* Address or value of the symbol */
+    Elf64_Xword   st_size;  /* Size of the symbol object (in bytes) */
+} Elf64_Sym;
+
+```
+
+#### Key Columns Explained
+
+| Column | Field | Meaning |
+| --- | --- | --- |
+| **Value** | `st_value` | The virtual address of the symbol. If `UND` (undefined), this is often `0`. |
+| **Type** | `st_info` | `FUNC` (function), `OBJECT` (variable), `FILE` (source file), or `NOTYPE`. |
+| **Bind** | `st_info` | `LOCAL` (static/internal), `GLOBAL` (exported), or `WEAK` (replaceable). |
+| **Ndx** | `st_shndx` | The section index containing the symbol. `UND` means the symbol is defined in an external library; `ABS` means the value is absolute and won't change. |
+
+---
+
+### Symbol Versioning
+
+In the `.dynsym` output, you often see suffixes like `free@GLIBC_2.2.5 (2)`. This is **Symbol Versioning**.
+
+Since libraries like `libc` change over time, versioning allows an executable to specify exactly which version of a function it was compiled against. This prevents a program written for an old version of `glibc` from crashing when run on a system with a newer, slightly different version of the same function.
+
+* **@**: The symbol is bound to a specific version.
+* **@@**: The "default" version used if no specific version is requested.
+* **(2)**: An internal index into the `.gnu.version` table, used by the parser to look up the version string.
+
+### Understanding "UND" Symbols
+
+When you see a symbol with `Ndx` set to `UND` (Undefined) and a `Value` of `0`, it means the program **calls** this function but does not **own** it.
+
+```text
+ 15: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND malloc@GLIBC_2.2.5 (2)
+
+```
+
+In the example above, the program knows it needs `malloc`, but it expects the dynamic linker to find the address of `malloc` inside `libc.so.6` at runtime and "patch" the call.
+
+### GNU Hash Section (`.gnu.hash`)
+
+Modern ELF binaries use the `.gnu.hash` section to perform high-speed symbol lookups during dynamic linking. This section replaces or complements the older `SHT_HASH` (`.hash`) section. It uses a combination of a Bloom filter and a hash bucket system to allow the dynamic linker to determine almost instantly if a symbol exists in a library without walking the entire symbol table.
+
+#### Section Layout
+
+The `.gnu.hash` section is laid out contiguously in memory with four distinct parts:
+
+1. **Header**: A set of four `uint32_t` values defining the table's parameters.
+2. **Bloom Filter**: An array of 64-bit words used to perform a probabilistic membership test.
+3. **Buckets**: An array of `uint32_t` indices into the symbol table.
+4. **Chains**: An array of hash values used to resolve collisions and mark the end of a bucket's list.
+
+```c
+struct {
+    uint32_t nbuckets;    /* Number of hash buckets */
+    uint32_t symoffset;   /* First symbol index in .dynsym covered by this hash */
+    uint32_t bloom_size;  /* Number of 64-bit words in the bloom filter */
+    uint32_t bloom_shift; /* Hash shift count for the bloom filter */
+};
+```
+
+#### Hash Buckets and Chains
+
+The "Histogram" functionality of `readelf` (and this parser) works by analyzing the distribution of symbols across these buckets.
+
+* **The Buckets**: Each entry in the bucket array represents a "starting point." If a bucket contains `0`, it is empty. If it contains a value, it is an index into the `.dynsym` table.
+* **The Chains**: Because multiple symbols can hash to the same bucket (a collision), symbols are grouped into chains. In `.gnu.hash`, these chains are stored consecutively in the `chain` array.
+* **Termination**: The end of a chain is marked using the least significant bit of the hash value in the chain array. If `(chain[i] & 1)` is true, the current symbol is the last one for that bucket.
+
+#### Analyzing Hash Quality
+
+The histogram output provides a "health check" for the hash table. A high-quality hash table will have most symbols distributed into chains of length 1.
+
+* **Length**: The number of symbols assigned to a single bucket.
+* **Number**: How many buckets in the file have that specific chain length.
+* **Coverage**: The cumulative percentage of total hashed symbols accounted for by buckets of that length or shorter.
+
+By examining the **Coverage**, we can see how efficiently the dynamic linker can find symbols. If a significant percentage of coverage is locked behind "Length 3" or "Length 4" buckets, the linker has to perform more string comparisons during startup, slowing down the program's initialization.
+
+#### Implementation Logic: Counting Chain Lengths
+
+To build the histogram, the parser must manually walk each bucket's chain:
+
+```c
+for (uint32_t i = 0; i < nbuckets; i++) {
+    uint32_t len = 0;
+    uint32_t idx = buckets[i];
+
+    // Symbols below symoffset are not part of the hash table
+    if (idx >= symoffset) {
+        while (true) {
+            len++;
+            // The chain array is parallel to the .dynsym table starting at symoffset
+            // The 1-bit marks the end of the chain for this bucket
+            if (chain[idx - symoffset] & 1) break; 
+            idx++;
+        }
+    }
+    lengths[i] = len; // Store the length of the chain for bucket 'i'
+}
+
+```
+
+---
 
 ## Virtual Address to File Offset Translation
 

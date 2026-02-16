@@ -277,6 +277,80 @@ typedef struct
     application programs.  Section types between `SHT_LOUSER` and `SHT_HIUSER` may be used by the
     application, without conflicting with current or future system-defined section types.
 
+### Section to Segment Mapping
+
+While the program header table and the section header table are two different maps of the same territory, they are not disconnected. A segment is essentially a collection of one or more sections that share the same runtime attributes (like memory permissions).
+
+When an ELF file is loaded, the operating system doesn't look at sections at all; it only cares about segments. However, for a developer or a debugger, knowing which sections were packed into which segment is vital for understanding how the program's code and data are organized in memory.
+
+#### The Mapping Logic
+
+To determine if a section "belongs" to a segment, we check if the section's data range is entirely contained within the segment's data range. In a standard tool like `readelf`, this mapping typically follows these rules:
+
+1. **Memory Range Check**: For loadable segments (like `PT_LOAD`), a section belongs to a segment if the section's virtual address (`sh_addr`) and its size (`sh_size`) fall within the segment's virtual address space (`p_vaddr` to `p_vaddr + p_memsz`).
+2. **File Range Check**: For segments that might not be loaded into memory but exist in the file (or for relocatable files), we check if the section's file offset (`sh_offset`) and size fall within the segment's file range (`p_offset` to `p_offset + p_filesz`).
+3. **The `SHF_ALLOC` Filter**: By convention, sections that do not occupy memory during process execution (those without the `SHF_ALLOC` flag, such as `.debug_info` or `.symtab`) are excluded from the mapping.
+
+#### Implementation Example
+
+The mapping is often visualized as a list of segment indices followed by the names of the sections they contain.
+
+```c
+bool is_section_in_segment(const Elf64_Shdr *sh, const Elf64_Phdr *ph) {
+    // 1. Only consider sections that occupy memory at runtime
+    if (!(sh->sh_flags & SHF_ALLOC)) return false;
+
+    // 2. Ignore empty sections (optional, matches readelf convention)
+    if (sh->sh_size == 0) return false;
+
+    // 3. Check virtual address range (Memory View)
+    if (ph->p_memsz > 0) {
+        if (sh->sh_addr >= ph->p_vaddr && 
+            (sh->sh_addr + sh->sh_size) <= (ph->p_vaddr + ph->p_memsz)) {
+            return true;
+        }
+    }
+
+    // 4. Check file offset range (Disk View)
+    if (ph->p_filesz > 0) {
+        if (sh->sh_offset >= ph->p_offset && 
+            (sh->sh_offset + sh->sh_size) <= (ph->p_offset + ph->p_filesz)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+```
+
+### Why One Segment Contains Many Sections
+
+This mapping reveals the "coarseness" of segments. Because memory is mapped in pages (usually 4KB), the linker packs sections with similar permissions together to save space and reduce the number of memory mappings the kernel has to perform.
+
+For example, a "Read/Execute" `PT_LOAD` segment might contain:
+
+* `.init`: Hardware/Environment initialization code.
+* `.plt`: The Procedure Linkage Table (stubs for library calls).
+* `.text`: The actual program machine code.
+* `.fini`: Cleanup code.
+
+Conversely, a "Read/Write" `PT_LOAD` segment might contain:
+
+* `.data`: Initialized global variables.
+* `.bss`: Uninitialized global variables (which occupy `p_memsz` but not `p_filesz`).
+
+### Section vs. Segment Attributes
+
+| Attribute | Section Header (`sh_flags`) | Program Header (`p_flags`) |
+| --- | --- | --- |
+| **Read Only** | `SHF_ALLOC` | `PF_R` |
+| **Read/Write** | `SHF_ALLOC | SHF_WRITE` |
+| **Read/Execute** | `SHF_ALLOC | SHF_EXECINSTR` |
+
+By analyzing the mapping, you can see how the fine-grained logical divisions of the compiler (Sections) are translated into the coarse-grained physical requirements of the Operating System (Segments).
+
+Would you like me to help you format the relocation section or add a table for the common `e_machine` architecture types?
+
 ### Relocation Sections
 
 Relocations are the "fix-up" instructions used by linkers and loaders to patch code and data addresses that cannot be known until the final memory layout is determined. In a Position Independent Executable (PIE), for example, the program can be loaded at any random address in memory (due to Address Space Layout Randomization, or ASLR), so every internal pointer must be adjusted by the loader before the program starts.

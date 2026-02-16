@@ -582,6 +582,12 @@ typedef uint16_t Elf64_Section;
 /* Type for version symbol information.  */
 typedef Elf64_Half Elf64_Versym;
 
+typedef struct {
+    uint64_t value;
+    const char *name;
+    char full_name[256];
+} SymbolInfo;
+
 #pragma pack(push, 1)
 typedef struct {
     unsigned char ei_magic0;        /* 0x7f */
@@ -717,9 +723,62 @@ typedef struct
 } Elf64_Vernaux;
 #pragma pack(pop)
 
-int elf_parse(const uint8_t *data, size_t, Output *output);
+typedef struct {
+    const uint8_t *data;
+    size_t size;
+    BinaryReader *br;
+
+    Elf64_Ehdr eh;
+    Elf64_Phdr *p_hdrs;
+    uint32_t phnum;
+    Elf64_Shdr *s_hdrs;
+    uint32_t shnum;
+
+    // Dynamic Section (for the table view)
+    Elf64_Dyn *dyn_entries;
+    uint32_t dyn_count;
+
+    // Unified String Tables (Name + Size)
+    const char *shstrtab;   uint64_t shstrtab_sz; // Section names
+    const char *dynstr;     uint64_t dynstr_sz;   // Dynamic symbol names
+    const char *strtab;     uint64_t strtab_sz;   // Static symbol names
+
+    // Cached Section Headers
+    Elf64_Shdr *dynsym_sh;
+    Elf64_Shdr *symtab_sh;
+
+    // Versioning
+    const uint16_t *versym;  uint64_t versym_sz;  
+    const uint8_t  *verneed; uint64_t verneed_sz;
+
+    bool has_pt_interp;
+} ElfContext;
+
+int elf_parse(const uint8_t *data, size_t size, Output *out);
+
+int read_elf(ElfContext *ctx, const uint8_t *data, size_t size);
+
+int read_ehdr(ElfContext *ctx);
 
 bool is_valid_elf(const Elf64_Ehdr *eh);
+
+int resolve_real_counts(ElfContext *ctx);
+
+int resolve_pt_interp(ElfContext *ctx);
+
+int read_phdrs(ElfContext *ctx);
+
+int read_shdrs(ElfContext *ctx);
+
+int read_special_sections(ElfContext *ctx);
+
+int resolve_dynstr(ElfContext *ctx);
+
+int read_dynamic_info(ElfContext *ctx);
+
+size_t vaddr_to_offset(uint64_t vaddr, Elf64_Phdr *phdrs, uint32_t phnum);
+
+void print_elf_header(ElfContext *ctx, Output *out);
 
 const char* get_elf_class_str(unsigned char ei_class);
 
@@ -735,29 +794,46 @@ const char* get_elf_machine_str(uint16_t e_machine);
 
 const char* get_elf_version_str(uint32_t e_version);
 
+void print_section_headers(const ElfContext *ctx, Output *out);
+
+void sh_flags_to_string(uint64_t flags, char *out, size_t outsz);
+
+const char* get_section_name(const ElfContext *ctx, uint32_t name_offset);
+
+const char* get_sh_type_str(uint32_t sh_type);
+
+void print_program_headers(const ElfContext *ctx, Output *out);
+
 const char* get_p_type_str(uint32_t p_type);
 
 const char* get_p_flags_str(uint32_t flags);
 
-const char* get_sh_type_str(uint32_t sh_type);
+const char* get_interpreter_path(const ElfContext *ctx, const Elf64_Phdr *ph);
 
-void sh_flags_to_string(uint64_t flags, char *out, size_t outsz);
+void print_section_to_segment_mapping(const ElfContext *ctx, Output *out);
+
+bool is_section_in_segment(const Elf64_Shdr *sh, const Elf64_Phdr *ph);
+
+void print_dynamic_section(const ElfContext *ctx, Output *out);
 
 const char* get_dynamic_type_str(const Elf64_Dyn *dyn);
 
-const char *format_dynamic_value(const Elf64_Dyn *dyn, const char *dynstr, size_t dynstr_size, char *buf, size_t buflen);
+const char* get_dynamic_string(const ElfContext *ctx, uint64_t offset);
 
-size_t vaddr_to_offset(uint64_t vaddr, Elf64_Phdr *phdrs, uint32_t phnum);
+const char *format_dynamic_value(const Elf64_Dyn *dyn,
+                     const char *dynstr,
+                     size_t dynstr_size,
+                     char *buf,
+                     size_t buflen);
+
+void print_relocations(const ElfContext *ctx, Output *out);
 
 const char *get_rela_type_str(uint32_t type);
 
-const char *get_version_string(
-        uint32_t sym_idx,
-        const uint16_t *gnu_versym,
-        Elf64_Shdr *gnu_versym_sh,
-        const uint8_t *gnu_verneed,
-        Elf64_Shdr *gnu_verneed_sh,
-        const char *dynstr,
-        Elf64_Shdr *dynstr_sh);
+void resolve_symbol_info(const ElfContext *ctx, uint32_t sym_idx, SymbolInfo *info);
+
+const char *get_version_string(const ElfContext *ctx, uint32_t sym_idx);
+
+void elf_context_free(ElfContext *ctx);
 
 #endif

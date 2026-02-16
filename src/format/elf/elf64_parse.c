@@ -27,6 +27,8 @@ int elf_parse(const uint8_t *data, size_t size, Output *out) {
     print_relocations(&elf_ctx, out);
     print_dynamic_symbols(&elf_ctx, out);
     print_symbols(&elf_ctx, out);
+    print_gnu_version_symbols_section(&elf_ctx, out);
+    print_gnu_version_needed_symbols_section(&elf_ctx, out);
 
     elf_context_free(&elf_ctx);
     return 0;
@@ -287,6 +289,7 @@ int read_special_sections(ElfContext *ctx) {
                         integers that associate symbol table entries with version definitions. 
                         This section is of type SHT_GNU_versym. The attribute used is SHF_ALLOC.
                 */
+                ctx->versym_sh = sh;
                 ctx->versym = (const uint16_t *)(ctx->data + sh->sh_offset);
                 ctx->versym_sz = sh->sh_size;
                 break;
@@ -298,6 +301,7 @@ int read_special_sections(ElfContext *ctx) {
                         by external shared objects, stored as a list of ElfN_Verneed structures. 
                         This section is of type SHT_GNU_verneed. The attribute used is SHF_ALLOC.
                 */
+                ctx->verneed_sh = sh;
                 ctx->verneed = (ctx->data + sh->sh_offset);
                 ctx->verneed_sz = sh->sh_size;
                 break;
@@ -1128,7 +1132,7 @@ void resolve_dynamic_symbol_info(const ElfContext *ctx, uint32_t sym_idx, Symbol
         base_name = ctx->dynstr + sym->st_name;
     }
 
-    const char *ver = get_version_string(ctx, sym_idx);
+    const char *ver = get_gnu_version_string(ctx, sym_idx, false);
 
     if (ver && *ver) {
         snprintf(info->full_name, sizeof(info->full_name), "%s@%s", base_name, ver);
@@ -1138,7 +1142,7 @@ void resolve_dynamic_symbol_info(const ElfContext *ctx, uint32_t sym_idx, Symbol
     info->name = info->full_name;
 }
 
-const char *get_version_string(const ElfContext *ctx, uint32_t sym_idx) {
+const char *get_gnu_version_string(const ElfContext *ctx, uint32_t sym_idx, bool print_special_versions) {
     /*
         We need three pieces of data to resolve a version:
             - versym: The index table (corresponds 1:1 with the symbol table).
@@ -1170,6 +1174,10 @@ const char *get_version_string(const ElfContext *ctx, uint32_t sym_idx) {
      */
     uint16_t ver_idx = ctx->versym[sym_idx] & 0x7FFF;
     if (ver_idx <= 1) {
+        if (print_special_versions) {
+            if (ver_idx == 0) return "*local*";
+            if (ver_idx == 1) return "*global*";
+        }
         return NULL;
     }
 
@@ -1407,6 +1415,79 @@ void resolve_symbol_info(const ElfContext *ctx, uint32_t sym_idx, SymbolInfo *in
     info->name = info->full_name;
 }
 
+void print_gnu_version_symbols_section(ElfContext *ctx, Output *out) {
+    if (!ctx->versym || !ctx->versym_sh) return;
+
+    uint32_t count = (uint32_t)(ctx->versym_sz / sizeof(uint16_t));
+
+    output_printf(out, "Version symbols section '.gnu.version' contains %u entr%s:\n",
+                  count, count == 1 ? "y" : "ies");
+
+    uint32_t link = ctx->versym_sh->sh_link;
+    const char *link_name = (link < ctx->shnum) ? get_section_name(ctx, ctx->s_hdrs[link].sh_name) : "?";
+    output_printf(out, " Addr: 0x%016" PRIx64 "  Offset: 0x%06" PRIx64 "  Link: %u (%s)\n",
+                  ctx->versym_sh->sh_addr,
+                  ctx->versym_sh->sh_offset,
+                  link,
+                  link_name);
+
+    // 4 entries per row
+    for (uint32_t i = 0; i < count; i++) {
+        // print row label at the start of each group of 4
+        if (i % 4 == 0) {
+            output_printf(out, "  %03x:", i);
+        }
+
+        uint16_t ver_idx = ctx->versym[i] & 0x7FFF;
+        const char *ver_str = get_gnu_version_string(ctx, i, true);
+        output_printf(out, "  %2u (%s)%-*s",
+                      ver_idx,
+                      ver_str,
+                      // pad so each entry occupies the same width
+                      (int)(12 - strlen(ver_str)), "");
+
+        // newline at end of each group of 4, or at the last entry
+        if (i % 4 == 3 || i == count - 1) {
+            output_printf(out, "\n");
+        }
+    }
+}
+
+void print_gnu_version_needed_symbols_section(ElfContext *ctx, Output *out) {
+    if (!ctx->verneed || !ctx->verneed_sh) return;
+    uint32_t count = ctx->verneed_sh->sh_info;
+    uint32_t link  = ctx->verneed_sh->sh_link;
+    const char *link_name = (link < ctx->shnum) ? get_section_name(ctx, ctx->s_hdrs[link].sh_name) : "?";
+
+    output_printf(out, "Version needs section '.gnu.version_r' contains %u entr%s:\n",
+                count, count == 1 ? "y" : "ies");
+    output_printf(out, " Addr: 0x%016" PRIx64 "  Offset: 0x%06" PRIx64 "  Link: %u (%s)\n",
+                ctx->verneed_sh->sh_addr,
+                ctx->verneed_sh->sh_offset,
+                link, link_name);
+    uint32_t need_off = 0;
+    while (need_off + sizeof(Elf64_Verneed) <= ctx->verneed_sz) {
+        const Elf64_Verneed *vn = (const Elf64_Verneed *)(ctx->verneed + need_off);
+        output_printf(out, "  %06x: Version: %u  File: %s  Cnt: %u\n",
+                    need_off,
+                    vn->vn_version,
+                    get_dynamic_string(ctx, vn->vn_file),
+                    vn->vn_cnt);
+        uint32_t aux_off = need_off + vn->vn_aux;
+        for (uint16_t k = 0; k < vn->vn_cnt; k++) {
+            if (aux_off + sizeof(Elf64_Vernaux) > ctx->verneed_sz) break;
+            const Elf64_Vernaux *vna = (const Elf64_Vernaux *)(ctx->verneed + aux_off);
+            output_printf(out, "  0x%04x:   Name: %s  Flags: %s  Version: %u\n",
+                        aux_off,
+                        get_dynamic_string(ctx, vna->vna_name),
+                        (vna->vna_flags == 0) ? "none" : "weak",
+                        vna->vna_other & 0x7FFF);
+            if (vna->vna_next == 0) break;
+            aux_off += vna->vna_next;
+        }
+        if (vn->vn_next == 0) break;
+    }
+}
 
 void elf_context_free(ElfContext *ctx) {
     if (!ctx) return;

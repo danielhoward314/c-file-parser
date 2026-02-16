@@ -808,13 +808,15 @@ typedef struct {
     uint32_t dyn_count;
 
     // Unified String Tables (Name + Size)
-    const char *shstrtab;   uint64_t shstrtab_sz; // Section names
-    const char *dynstr;     uint64_t dynstr_sz;   // Dynamic symbol names
-    const char *strtab;     uint64_t strtab_sz;   // Static symbol names
+    const char *shstrtab;   uint64_t shstrtab_sz; // Section header string table
+    const char *dynstr;     uint64_t dynstr_sz;   // Dynamic symbol string table
+    const char *strtab;     uint64_t strtab_sz;   // Static symbol string table
 
     // Cached Section Headers
     Elf64_Shdr *dynsym_sh;
     Elf64_Shdr *symtab_sh;
+    Elf64_Shdr *versym_sh;
+    Elf64_Shdr *verneed_sh;
 
     // Versioning
     const uint16_t *versym;  uint64_t versym_sz;  
@@ -903,7 +905,7 @@ const char *get_rela_type_str(uint32_t type);
 
 void resolve_dynamic_symbol_info(const ElfContext *ctx, uint32_t sym_idx, SymbolInfo *info);
 
-const char *get_version_string(const ElfContext *ctx, uint32_t sym_idx);
+const char *get_gnu_version_string(const ElfContext *ctx, uint32_t sym_idx, bool print_special_versions);
 
 void print_dynamic_symbols(const ElfContext *ctx, Output *out);
 
@@ -918,6 +920,10 @@ void get_sym_ndx_str(uint16_t shndx, char *buf, size_t buf_sz);
 void print_symbols(const ElfContext *ctx, Output *out);
 
 void resolve_symbol_info(const ElfContext *ctx, uint32_t sym_idx, SymbolInfo *info);
+
+void print_gnu_version_symbols_section(ElfContext *ctx, Output *out);
+
+void print_gnu_version_needed_symbols_section(ElfContext *ctx, Output *out);
 
 void elf_context_free(ElfContext *ctx);
 

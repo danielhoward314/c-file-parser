@@ -1,7 +1,7 @@
 #ifndef PLATFORM_UNIX_FS_UNIX_H
 #define PLATFORM_UNIX_FS_UNIX_H
 
-#ifdef __unix__
+#if defined(PLATFORM_UNIX)
     #include <fcntl.h>
     #include <sys/mman.h>
     #include <sys/stat.h>

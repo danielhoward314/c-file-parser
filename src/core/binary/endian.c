@@ -1,11 +1,17 @@
 #include "core/binary/endian.h"
 
 static uint16_t read_u16_le(const uint8_t *p) {
-    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+    return (uint16_t)(
+        ((uint16_t)p[0]) |
+        ((uint16_t)p[1] << 8)
+    );
 }
 
 static uint16_t read_u16_be(const uint8_t *p) {
-    return ((uint16_t)p[0] << 8) | (uint16_t)p[1];
+    return (uint16_t)(
+        ((uint16_t)p[0] << 8) |
+        (uint16_t)p[1]
+    );
 }
 
 uint16_t read_u16(const uint8_t *p, Endian e) {

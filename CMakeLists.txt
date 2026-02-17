@@ -42,12 +42,8 @@ else()
         -Wall
         -Wextra
         -Wpedantic
-        -Werror                     # Treat warnings as errors
-
-        # Shadow / scope
+        -Werror
         -Wshadow
-
-        # Implicit / type safety
         -Wstrict-prototypes
         -Wmissing-prototypes
         -Wold-style-definition
@@ -58,26 +54,16 @@ else()
         -Wsign-conversion
         -Wsign-compare
         -Wconversion
-
-        # Pointers
         -Wpointer-arith
         -Wnull-dereference
         -Warray-bounds
-
-        # Format string safety
         -Wformat=2
-        -Wformat-overflow=2
-        -Wformat-truncation=2
-
-        # Uninitialized / control flow
         -Wuninitialized
-        -Wjump-misses-init
-
-        # Dead code / mistakes
         -Wunused
         -Wunused-result
-        -Wswitch-enum               # Warn when a switch on an enum misses cases
+        -Wswitch-enum
     )
+
 
     # GCC-only flags (Clang either doesn't have them or uses different names)
     set(WARN_FLAGS_GCC
@@ -86,6 +72,9 @@ else()
         -Wduplicated-branches
         -Wlogical-op
         -Wstringop-overflow=4
+        -Wformat-overflow=2
+        -Wformat-truncation=2
+        -Wjump-misses-init
     )
 
     # Clang-only flags

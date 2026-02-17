@@ -7,6 +7,7 @@ format like Portable Executable on Linux or a Linux format like ELF on Windows.
 ## Registry of File Formats
 
 - [Executable and Linkable Format (ELF)](./docs/elf.md)
+- [Portable Executable (PE) Format](./docs/portable_executable.md)
 
 ## Prerequisites
 

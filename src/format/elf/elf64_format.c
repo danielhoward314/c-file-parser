@@ -4,6 +4,7 @@
 #define ELFCLASS64 2
 
 static int elf_probe(const uint8_t *data, size_t size) {
+    // ELF magic logic is invariant across machine endianness
     return size >= 5 &&
            data[0] == 0x7f &&
            data[1] == 'E' &&

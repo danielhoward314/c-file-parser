@@ -14,7 +14,7 @@
 int elf_parse(const uint8_t *data, size_t size, Output *out) {
     ElfContext elf_ctx = {0};
     if (read_elf(&elf_ctx, data, size) != 0) {
-        output_printf(out, "Error: Failed to initialize ELF context.\n");
+        output_printf(out, "Error: Failed to read ELF file.\n");
         return -1;
     }
 

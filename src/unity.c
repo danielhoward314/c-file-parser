@@ -15,8 +15,12 @@
 #include "output/stdout.c"
 
 /* Formats */
-#include "format/elf/elf64_parse.c"
 #include "format/elf/elf64_format.c"
+#include "format/elf/elf64_parse.c"
+#include "format/pe/pe_format.c"
+#include "format/pe/pe_parse.c"
+
+/* Registry of Formats */
 #include "format/registry.c"
 
 /* Main */

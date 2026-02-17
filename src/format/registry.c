@@ -4,6 +4,7 @@ extern FileFormat elf_format;
 
 static FileFormat *formats[] = {
     &elf_format,
+    &pe_format,
 };
 
 FileFormat *detect_format(const uint8_t *data, size_t size) {

@@ -38,7 +38,6 @@ int elf_parse(const uint8_t *data, size_t size, Output *out) {
 }
 
 int read_elf(ElfContext *ctx, const uint8_t *data, size_t size) {
-    memset(ctx, 0, sizeof(*ctx));
     ctx->data = data;
     ctx->size = size;
 

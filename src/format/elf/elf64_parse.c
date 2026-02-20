@@ -8,9 +8,6 @@
 #include "format/elf/elf.h"
 #include "output/output.h"
 
-#define CHECK_RANGE(off, len, size) \
-    ((off) <= (size) && (len) <= (size) - (off))
-
 int elf_parse(const uint8_t *data, size_t size, Output *out) {
     ElfContext elf_ctx = {0};
     if (read_elf(&elf_ctx, data, size) != 0) {
@@ -38,6 +35,7 @@ int elf_parse(const uint8_t *data, size_t size, Output *out) {
 }
 
 int read_elf(ElfContext *ctx, const uint8_t *data, size_t size) {
+    memset(ctx, 0, sizeof(*ctx));
     ctx->data = data;
     ctx->size = size;
 
@@ -529,27 +527,27 @@ void print_elf_header(ElfContext *ctx, Output *out) {
     for (size_t i = 0; i < EI_NIDENT; i++) {
         output_printf(out, "%02x%s", eh->e_ident.raw[i], (i == EI_NIDENT - 1) ? "\n" : " ");
     }
-    output_printf(out, "  %-*s %s\n", LABEL_WIDTH, "Class:", get_elf_class_str(eh->e_ident.fields.ei_class));
-    output_printf(out, "  %-*s %s\n", LABEL_WIDTH, "Data:", get_elf_data_str(eh->e_ident.fields.ei_data));
-    output_printf(out, "  %-*s %s\n", LABEL_WIDTH, "Version:", get_elf_e_ident_version_str(eh->e_ident.fields.ei_version));
-    output_printf(out, "  %-*s %s\n", LABEL_WIDTH, "OS/ABI:", get_elf_osabi_str(eh->e_ident.fields.ei_osabi));
-    output_printf(out, "  %-*s %u\n", LABEL_WIDTH, "ABI Version:", eh->e_ident.fields.ei_abiversion);
+    output_printf(out, "  %-*s %s\n", ELF_LABEL_WIDTH, "Class:", get_elf_class_str(eh->e_ident.fields.ei_class));
+    output_printf(out, "  %-*s %s\n", ELF_LABEL_WIDTH, "Data:", get_elf_data_str(eh->e_ident.fields.ei_data));
+    output_printf(out, "  %-*s %s\n", ELF_LABEL_WIDTH, "Version:", get_elf_e_ident_version_str(eh->e_ident.fields.ei_version));
+    output_printf(out, "  %-*s %s\n", ELF_LABEL_WIDTH, "OS/ABI:", get_elf_osabi_str(eh->e_ident.fields.ei_osabi));
+    output_printf(out, "  %-*s %u\n", ELF_LABEL_WIDTH, "ABI Version:", eh->e_ident.fields.ei_abiversion);
     // Use the flag cached by resolve_pt_interp
-    output_printf(out, "  %-*s %s\n", LABEL_WIDTH, "Type:", get_elf_e_type_str(eh->e_type, ctx->has_pt_interp));
-    output_printf(out, "  %-*s %s\n", LABEL_WIDTH, "Machine:", get_elf_machine_str(eh->e_machine));
-    output_printf(out, "  %-*s %s\n", LABEL_WIDTH, "Version:", get_elf_version_str(eh->e_version));
-    output_printf(out, "  %-*s 0x%" PRIx64 "\n", LABEL_WIDTH, "Entry point address:", eh->e_entry);
-    output_printf(out, "  %-*s %" PRIu64 " (bytes into file)\n", LABEL_WIDTH, "Start of program headers:", eh->e_phoff);
-    output_printf(out, "  %-*s %" PRIu64 " (bytes into file)\n", LABEL_WIDTH, "Start of section headers:", eh->e_shoff);
-    output_printf(out, "  %-*s 0x%" PRIx32 "\n", LABEL_WIDTH, "Flags:", eh->e_flags);
-    output_printf(out, "  %-*s %u (bytes)\n", LABEL_WIDTH, "Size of this header:", eh->e_ehsize);
-    output_printf(out, "  %-*s %u (bytes)\n", LABEL_WIDTH, "Size of program headers:", eh->e_phentsize);
+    output_printf(out, "  %-*s %s\n", ELF_LABEL_WIDTH, "Type:", get_elf_e_type_str(eh->e_type, ctx->has_pt_interp));
+    output_printf(out, "  %-*s %s\n", ELF_LABEL_WIDTH, "Machine:", get_elf_machine_str(eh->e_machine));
+    output_printf(out, "  %-*s %s\n", ELF_LABEL_WIDTH, "Version:", get_elf_version_str(eh->e_version));
+    output_printf(out, "  %-*s 0x%" PRIx64 "\n", ELF_LABEL_WIDTH, "Entry point address:", eh->e_entry);
+    output_printf(out, "  %-*s %" PRIu64 " (bytes into file)\n", ELF_LABEL_WIDTH, "Start of program headers:", eh->e_phoff);
+    output_printf(out, "  %-*s %" PRIu64 " (bytes into file)\n", ELF_LABEL_WIDTH, "Start of section headers:", eh->e_shoff);
+    output_printf(out, "  %-*s 0x%" PRIx32 "\n", ELF_LABEL_WIDTH, "Flags:", eh->e_flags);
+    output_printf(out, "  %-*s %u (bytes)\n", ELF_LABEL_WIDTH, "Size of this header:", eh->e_ehsize);
+    output_printf(out, "  %-*s %u (bytes)\n", ELF_LABEL_WIDTH, "Size of program headers:", eh->e_phentsize);
     // Use the real_phnum we computed in resolve_real_counts
-    output_printf(out, "  %-*s %u\n", LABEL_WIDTH, "Number of program headers:", ctx->phnum);
-    output_printf(out, "  %-*s %u (bytes)\n", LABEL_WIDTH, "Size of section headers:", eh->e_shentsize);
+    output_printf(out, "  %-*s %u\n", ELF_LABEL_WIDTH, "Number of program headers:", ctx->phnum);
+    output_printf(out, "  %-*s %u (bytes)\n", ELF_LABEL_WIDTH, "Size of section headers:", eh->e_shentsize);
     // Use the real_shnum we computed in resolve_real_counts
-    output_printf(out, "  %-*s %u\n", LABEL_WIDTH, "Number of section headers:", ctx->shnum);
-    output_printf(out, "  %-*s %u\n\n", LABEL_WIDTH, "Section header string table index:", eh->e_shstrndx);
+    output_printf(out, "  %-*s %u\n", ELF_LABEL_WIDTH, "Number of section headers:", ctx->shnum);
+    output_printf(out, "  %-*s %u\n\n", ELF_LABEL_WIDTH, "Section header string table index:", eh->e_shstrndx);
 }
 
 const char* get_elf_class_str(unsigned char ei_class) {
@@ -1698,6 +1696,7 @@ void print_gnu_version_needed_symbols_section(ElfContext *ctx, Output *out) {
                 ctx->verneed_sh->sh_addr,
                 ctx->verneed_sh->sh_offset,
                 link, link_name);
+
     uint32_t need_off = 0;
     while (need_off + sizeof(Elf64_Verneed) <= ctx->verneed_sz) {
         const Elf64_Verneed *vn = (const Elf64_Verneed *)(ctx->verneed + need_off);
@@ -1706,6 +1705,7 @@ void print_gnu_version_needed_symbols_section(ElfContext *ctx, Output *out) {
                     vn->vn_version,
                     get_dynamic_string(ctx, vn->vn_file),
                     vn->vn_cnt);
+
         uint32_t aux_off = need_off + vn->vn_aux;
         for (uint16_t k = 0; k < vn->vn_cnt; k++) {
             if (aux_off + sizeof(Elf64_Vernaux) > ctx->verneed_sz) break;
@@ -1719,7 +1719,12 @@ void print_gnu_version_needed_symbols_section(ElfContext *ctx, Output *out) {
             aux_off += vna->vna_next;
         }
         output_printf(out, "\n");
-        if (vn->vn_next == 0) break;
+
+        if (vn->vn_next == 0) {
+            break;  // end of chain
+        }
+
+        need_off += vn->vn_next;
     }
 }
 
@@ -1794,13 +1799,13 @@ void print_gnu_properties(Output *out, const uint8_t *data, uint32_t size) {
         uint32_t pr_datasz = *(const uint32_t *)(data + off + 4);
         const uint8_t *pr_data = data + off + 8;
 
-        if (pr_type == GNU_PROPERTY_X86_FEATURE_1_AND) { // 0xc0000002
+        if (pr_type == GNU_PROPERTY_X86_FEATURE_1_AND) {
             uint32_t flags = *(const uint32_t *)pr_data;
             output_printf(out, "      Properties: x86 feature:");
             if (flags & 0x1) output_printf(out, " IBT");
             if (flags & 0x2) output_printf(out, " SHSTK");
             output_printf(out, "\n");
-        } else if (pr_type == GNU_PROPERTY_X86_ISA_1_NEEDED) { // 0xc0008002
+        } else if (pr_type == GNU_PROPERTY_X86_ISA_1_NEEDED) {
             uint32_t isa = *(const uint32_t *)pr_data;
             output_printf(out, "\tx86 ISA needed: ");
             if (isa & 0x1) output_printf(out, "x86-64-baseline");

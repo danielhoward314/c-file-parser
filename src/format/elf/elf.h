@@ -4,9 +4,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "core/binary/reader.h"
 #include "output/output.h"
 
-#define LABEL_WIDTH 34
+#define ELF_LABEL_WIDTH 34
+
+#define CHECK_RANGE(off, len, size) \
+    ((off) <= (size) && (len) <= (size) - (off))
 
 #define ALIGN(boundary, input) (((input) + ((boundary) - 1)) & ~((boundary) - 1))
 #define ALIGN4(n)  ALIGN((uint32_t)4,  n)

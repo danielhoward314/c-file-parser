@@ -465,6 +465,46 @@ enum {
 #undef X
 };
 
+#define SUBSYSTEMS \
+    X(IMAGE_SUBSYSTEM_UNKNOWN, 0, "Unknown subsystem") \
+    X(IMAGE_SUBSYSTEM_NATIVE, 1, "No subsystem required (device drivers and native system processes)") \
+    X(IMAGE_SUBSYSTEM_WINDOWS_GUI, 2, "Windows graphical user interface (GUI) subsystem") \
+    X(IMAGE_SUBSYSTEM_WINDOWS_CUI, 3, "Windows character-mode user interface (CUI) subsystem") \
+    X(IMAGE_SUBSYSTEM_OS2_CUI, 5, "OS/2 CUI subsystem") \
+    X(IMAGE_SUBSYSTEM_POSIX_CUI, 7, "POSIX CUI subsystem") \
+    X(IMAGE_SUBSYSTEM_WINDOWS_CE_GUI, 9, "Windows CE system") \
+    X(IMAGE_SUBSYSTEM_EFI_APPLICATION, 10, "Extensible Firmware Interface (EFI) application") \
+    X(IMAGE_SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER, 11, "EFI driver with boot services") \
+    X(IMAGE_SUBSYSTEM_EFI_RUNTIME_DRIVER, 12, "EFI driver with run-time services") \
+    X(IMAGE_SUBSYSTEM_EFI_ROM, 13, "EFI ROM image") \
+    X(IMAGE_SUBSYSTEM_XBOX, 14, "Xbox system") \
+    X(IMAGE_SUBSYSTEM_WINDOWS_BOOT_APPLICATION, 16, "Boot application")
+
+enum {
+#define X(kind, val, str) kind = val,
+    SUBSYSTEMS
+#undef X
+};
+
+#define DLL_CHARACTERISTICS \
+    X(IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA,       0x0020, "Image can handle high-entropy 64-bit virtual address space (ASLR enhanced)") \
+    X(IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE,          0x0040, "DLL can be relocated at load time (ASLR supported)") \
+    X(IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY,       0x0080, "Code Integrity checks are enforced") \
+    X(IMAGE_DLLCHARACTERISTICS_NX_COMPAT,             0x0100, "Image is NX compatible (DEP / Data Execution Prevention supported)") \
+    X(IMAGE_DLLCHARACTERISTICS_NO_ISOLATION,          0x0200, "Isolation aware, but do not isolate the process") \
+    X(IMAGE_DLLCHARACTERISTICS_NO_SEH,                0x0400, "Does not use structured exception handling (SEH) — no handler chain") \
+    X(IMAGE_DLLCHARACTERISTICS_NO_BIND,               0x0800, "Do not bind the image (skip binding optimization)") \
+    X(IMAGE_DLLCHARACTERISTICS_APPCONTAINER,          0x1000, "Image should execute in an AppContainer") \
+    X(IMAGE_DLLCHARACTERISTICS_WDM_DRIVER,            0x2000, "Driver uses the WDM model") \
+    X(IMAGE_DLLCHARACTERISTICS_GUARD_CF,              0x4000, "Image supports Control Flow Guard (CFG)") \
+    X(IMAGE_DLLCHARACTERISTICS_TERMINAL_SERVER_AWARE, 0x8000, "Image is terminal server / Remote Desktop aware")
+
+enum {
+#define X(kind, val, str) kind = val,
+    DLL_CHARACTERISTICS
+#undef X
+};
+
 #pragma pack(push, 1)
 typedef struct {
     uint16_t e_magic;
@@ -538,6 +578,8 @@ typedef struct {
 } ImageDataDirectory;
 #pragma pack(pop)
 
+#define IMAGE_NUMBEROF_DIRECTORY_ENTRIES 16
+
 #pragma pack(push, 1)
 typedef struct {
     uint16_t            magic;
@@ -568,8 +610,8 @@ typedef struct {
     uint64_t            heap_reserve_sz;
     uint64_t            heap_commit_sz;
     uint32_t            loader_flags;
-    uint32_t            num_rva_and_sizes;
-  ImageDataDirectory    *data_directory;
+    uint32_t            num_rva_and_sizes; /* Field name mirrors Microsoft's winnt.h; it is the number of data directories */
+  ImageDataDirectory    data_directory[IMAGE_NUMBEROF_DIRECTORY_ENTRIES];
 } ImageOptionalHeader;
 #pragma pack(pop)
 
@@ -610,8 +652,14 @@ void print_pe_header(const PEContext *ctx, Output *out);
 
 const char* get_pe_hdr_machine_type(uint16_t machine_type);
 
-const char* get_image_file_header_characteristics(uint16_t characteristic);
-
 const char* get_image_file_header_timestamp(uint32_t ts);
+
+void print_image_file_characteristics(uint16_t characteristics, Output *out);
+
+const char* get_subsystem_name(uint16_t subsystem);
+
+void print_dll_characteristics(uint16_t dll_characteristics, Output *out);
+
+const char* get_data_directory_name(uint32_t index);
 
 #endif // PE_H

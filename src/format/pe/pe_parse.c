@@ -197,6 +197,40 @@ int read_pe_header(PEContext *ctx) {
     if (br_read_u32(ctx->br, &ctx->pe_header.file_header.num_symbols) != 0) return -1;
     if (br_read_u16(ctx->br, &ctx->pe_header.file_header.optional_header_sz) != 0) return -1;
     if (br_read_u16(ctx->br, &ctx->pe_header.file_header.characteristics) != 0) return -1;
+
+    if (br_read_u16(ctx->br, &ctx->pe_header.optional_header.magic) != 0) return -1;
+    if (br_read_u8(ctx->br, &ctx->pe_header.optional_header.major_linker_version) != 0) return -1;
+    if (br_read_u8(ctx->br, &ctx->pe_header.optional_header.minor_linker_version) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.code_sz) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.init_data_sz) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.unit_data_sz) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.addr_entrypoint) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.code_base) != 0) return -1;
+    if (br_read_u64(ctx->br, &ctx->pe_header.optional_header.image_base) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.section_alignment) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.file_alignment) != 0) return -1;
+    if (br_read_u16(ctx->br, &ctx->pe_header.optional_header.major_os_version) != 0) return -1;
+    if (br_read_u16(ctx->br, &ctx->pe_header.optional_header.minor_os_version) != 0) return -1;
+    if (br_read_u16(ctx->br, &ctx->pe_header.optional_header.major_image_version) != 0) return -1;
+    if (br_read_u16(ctx->br, &ctx->pe_header.optional_header.minor_image_version) != 0) return -1;
+    if (br_read_u16(ctx->br, &ctx->pe_header.optional_header.major_subsystem_version) != 0) return -1;
+    if (br_read_u16(ctx->br, &ctx->pe_header.optional_header.minor_subsystem_version) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.win32_version_value) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.image_sz) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.headers_sz) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.checksum) != 0) return -1;
+    if (br_read_u16(ctx->br, &ctx->pe_header.optional_header.subsystem) != 0) return -1;
+    if (br_read_u16(ctx->br, &ctx->pe_header.optional_header.dll_characteristics) != 0) return -1;
+    if (br_read_u64(ctx->br, &ctx->pe_header.optional_header.stack_reserve_sz) != 0) return -1;
+    if (br_read_u64(ctx->br, &ctx->pe_header.optional_header.stack_commit_sz) != 0) return -1;
+    if (br_read_u64(ctx->br, &ctx->pe_header.optional_header.heap_reserve_sz) != 0) return -1;
+    if (br_read_u64(ctx->br, &ctx->pe_header.optional_header.heap_commit_sz) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.loader_flags) != 0) return -1;
+    if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.num_rva_and_sizes) != 0) return -1;
+    for (size_t i = 0; i < ctx->pe_header.optional_header.num_rva_and_sizes && i < IMAGE_NUMBEROF_DIRECTORY_ENTRIES; i++) {
+        if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.data_directory[i].virtual_addr) != 0) return -1;
+        if (br_read_u32(ctx->br, &ctx->pe_header.optional_header.data_directory[i].size) != 0) return -1;
+    }
     return 0;
 }
 
@@ -276,24 +310,159 @@ void print_pe_header(const PEContext *ctx, Output *out) {
     output_printf(out, "    %-*s 0x%04" PRIu16 "\n", PE_LABEL_WIDTH, "Pointer to Symbol Table:", ctx->pe_header.file_header.symbol_table_ptr);
     output_printf(out, "    %-*s %" PRIu32 "\n", PE_LABEL_WIDTH, "Number of Symbols:", ctx->pe_header.file_header.symbol_table_ptr);
     output_printf(out, "    %-*s %" PRIu16 "\n", PE_LABEL_WIDTH, "Size of Optional Header:", ctx->pe_header.file_header.optional_header_sz);
-    output_printf(out, "    %-*s %s\n",
-        PE_LABEL_WIDTH, "Characteristics:",
-        get_image_file_header_characteristics(ctx->pe_header.file_header.characteristics));
+    output_printf(out, "    %-*s\n", PE_LABEL_WIDTH, "Characteristics:");
+    print_image_file_characteristics(ctx->pe_header.file_header.characteristics, out);
+
+    // output_printf(out, "%s %" PRIu16 "\n", "magic", ctx->pe_header.optional_header.magic);
+    // output_printf(out, "%s %" PRIu8 "\n", "major_linker_version", ctx->pe_header.optional_header.major_linker_version);
+    // output_printf(out, "%s %" PRIu8 "\n", "minor_linker_version", ctx->pe_header.optional_header.minor_linker_version);
+    // output_printf(out, "%s %" PRIu32 "\n", "code_sz", ctx->pe_header.optional_header.code_sz);
+    // output_printf(out, "%s %" PRIu32 "\n", "init_data_sz", ctx->pe_header.optional_header.init_data_sz);
+    // output_printf(out, "%s %" PRIu32 "\n", "unit_data_sz", ctx->pe_header.optional_header.unit_data_sz);
+    // output_printf(out, "%s %" PRIu32 "\n", "addr_entrypoint", ctx->pe_header.optional_header.addr_entrypoint);
+    // output_printf(out, "%s %" PRIu32 "\n", "code_base", ctx->pe_header.optional_header.code_base);
+    // output_printf(out, "%s %" PRIu64 "\n", "image_base", ctx->pe_header.optional_header.image_base);
+    // output_printf(out, "%s %" PRIu32 "\n", "section_alignment", ctx->pe_header.optional_header.section_alignment);
+    // output_printf(out, "%s %" PRIu32 "\n", "file_alignment", ctx->pe_header.optional_header.file_alignment);
+    // output_printf(out, "%s %" PRIu16 "\n", "major_os_version", ctx->pe_header.optional_header.major_os_version);
+    // output_printf(out, "%s %" PRIu16 "\n", "minor_os_version", ctx->pe_header.optional_header.minor_os_version);
+    // output_printf(out, "%s %" PRIu16 "\n", "major_image_version", ctx->pe_header.optional_header.major_image_version);
+    // output_printf(out, "%s %" PRIu16 "\n", "minor_image_version", ctx->pe_header.optional_header.minor_image_version);
+    // output_printf(out, "%s %" PRIu16 "\n", "major_subsystem_version", ctx->pe_header.optional_header.major_subsystem_version);
+    // output_printf(out, "%s %" PRIu16 "\n", "minor_subsystem_version", ctx->pe_header.optional_header.minor_subsystem_version);
+    // output_printf(out, "%s %" PRIu32 "\n", "win32_version_value", ctx->pe_header.optional_header.win32_version_value);
+    // output_printf(out, "%s %" PRIu32 "\n", "image_sz", ctx->pe_header.optional_header.image_sz);
+    // output_printf(out, "%s %" PRIu32 "\n", "headers_sz", ctx->pe_header.optional_header.headers_sz);
+    // output_printf(out, "%s %" PRIu32 "\n", "checksum", ctx->pe_header.optional_header.checksum);
+    // output_printf(out, "%s %" PRIu16 "\n", "subsystem", ctx->pe_header.optional_header.subsystem);
+    // output_printf(out, "%s %" PRIu16 "\n", "dll_characteristics", ctx->pe_header.optional_header.dll_characteristics);
+    // output_printf(out, "%s %" PRIu64 "\n", "stack_reserve_sz", ctx->pe_header.optional_header.stack_reserve_sz);
+    // output_printf(out, "%s %" PRIu64 "\n", "stack_commit_sz", ctx->pe_header.optional_header.stack_commit_sz);
+    // output_printf(out, "%s %" PRIu64 "\n", "heap_reserve_sz", ctx->pe_header.optional_header.heap_reserve_sz);
+    // output_printf(out, "%s %" PRIu64 "\n", "heap_commit_sz", ctx->pe_header.optional_header.heap_commit_sz);
+    // output_printf(out, "%s %" PRIu32 "\n", "loader_flags", ctx->pe_header.optional_header.loader_flags);
+    // output_printf(out, "%s %" PRIu32 "\n", "num_rva_and_sizes", ctx->pe_header.optional_header.num_rva_and_sizes);
+    // for (size_t i = 0; i < ctx->pe_header.optional_header.num_rva_and_sizes && i < IMAGE_NUMBEROF_DIRECTORY_ENTRIES; i++) {
+    //     output_printf(out, "%s %" PRIu32 "\n", "virtual_addr", ctx->pe_header.optional_header.data_directory[i].virtual_addr);
+    //     output_printf(out, "%s %" PRIu32 "\n", "size", ctx->pe_header.optional_header.data_directory[i].size);
+    // }
+    output_printf(out, "  Image Optional Header:\n");
+
+    const char* magic_desc = (ctx->pe_header.optional_header.magic == 0x10b) ? "PE32" :
+                             (ctx->pe_header.optional_header.magic == 0x20b) ? "PE32+" :
+                             "Unknown";
+    output_printf(out, "    %-*s 0x%04" PRIx16 " (%s)\n",
+                  PE_LABEL_WIDTH, "Magic:",
+                  ctx->pe_header.optional_header.magic, magic_desc);
+
+    output_printf(out, "    %-*s %u.%u\n",
+                  PE_LABEL_WIDTH, "Linker Version:",
+                  ctx->pe_header.optional_header.major_linker_version, ctx->pe_header.optional_header.minor_linker_version);
+
+    output_printf(out, "    %-*s 0x%08" PRIx32 " (%u bytes)\n",
+                  PE_LABEL_WIDTH, "Size of Code:",
+                  ctx->pe_header.optional_header.code_sz, ctx->pe_header.optional_header.code_sz);
+    output_printf(out, "    %-*s 0x%08" PRIx32 " (%u bytes)\n",
+                  PE_LABEL_WIDTH, "Size of Initialized Data:",
+                  ctx->pe_header.optional_header.init_data_sz, ctx->pe_header.optional_header.init_data_sz);
+    output_printf(out, "    %-*s 0x%08" PRIx32 " (%u bytes)\n",
+                  PE_LABEL_WIDTH, "Size of Uninitialized Data:",
+                  ctx->pe_header.optional_header.unit_data_sz, ctx->pe_header.optional_header.unit_data_sz);
+
+    output_printf(out, "    %-*s 0x%08" PRIx32 "\n",
+                  PE_LABEL_WIDTH, "Address of Entry Point:",
+                  ctx->pe_header.optional_header.addr_entrypoint);
+    output_printf(out, "    %-*s 0x%08" PRIx32 "\n",
+                  PE_LABEL_WIDTH, "Base of Code:",
+                  ctx->pe_header.optional_header.code_base);
+
+    output_printf(out, "    %-*s 0x%016" PRIx64 "\n",
+                  PE_LABEL_WIDTH, "Image Base:",
+                  ctx->pe_header.optional_header.image_base);
+
+    output_printf(out, "    %-*s 0x%08" PRIx32 " (%u)\n",
+                  PE_LABEL_WIDTH, "Section Alignment:",
+                  ctx->pe_header.optional_header.section_alignment, ctx->pe_header.optional_header.section_alignment);
+    output_printf(out, "    %-*s 0x%08" PRIx32 " (%u)\n",
+                  PE_LABEL_WIDTH, "File Alignment:",
+                  ctx->pe_header.optional_header.file_alignment, ctx->pe_header.optional_header.file_alignment);
+
+    output_printf(out, "    %-*s %u.%u\n",
+                  PE_LABEL_WIDTH, "Operating System Version:",
+                  ctx->pe_header.optional_header.major_os_version, ctx->pe_header.optional_header.minor_os_version);
+    output_printf(out, "    %-*s %u.%u\n",
+                  PE_LABEL_WIDTH, "Image Version:",
+                  ctx->pe_header.optional_header.major_image_version, ctx->pe_header.optional_header.minor_image_version);
+    output_printf(out, "    %-*s %u.%u\n",
+                  PE_LABEL_WIDTH, "Subsystem Version:",
+                  ctx->pe_header.optional_header.major_subsystem_version, ctx->pe_header.optional_header.minor_subsystem_version);
+
+    output_printf(out, "    %-*s 0x%08" PRIx32 "\n",
+                  PE_LABEL_WIDTH, "Win32 Version Value:",
+                  ctx->pe_header.optional_header.win32_version_value);
+
+    output_printf(out, "    %-*s 0x%08" PRIx32 " (%u bytes)\n",
+                  PE_LABEL_WIDTH, "Size of Image:",
+                  ctx->pe_header.optional_header.image_sz, ctx->pe_header.optional_header.image_sz);
+    output_printf(out, "    %-*s 0x%08" PRIx32 " (%u bytes)\n",
+                  PE_LABEL_WIDTH, "Size of Headers:",
+                  ctx->pe_header.optional_header.headers_sz, ctx->pe_header.optional_header.headers_sz);
+
+    output_printf(out, "    %-*s 0x%08" PRIx32 "\n",
+                  PE_LABEL_WIDTH, "Checksum:",
+                  ctx->pe_header.optional_header.checksum);
+
+    const char* subsystem_name = get_subsystem_name(ctx->pe_header.optional_header.subsystem);
+    output_printf(out, "    %-*s 0x%04" PRIx16 " (%s)\n",
+                  PE_LABEL_WIDTH, "Subsystem:",
+                  ctx->pe_header.optional_header.subsystem, subsystem_name ? subsystem_name : "Unknown");
+
+    output_printf(out, "    %-*s\n", PE_LABEL_WIDTH, "DLL Characteristics:");
+    print_dll_characteristics(ctx->pe_header.optional_header.dll_characteristics, out);
+
+    output_printf(out, "    %-*s 0x%016" PRIx64 " (%" PRIu64 " bytes)\n",
+                  PE_LABEL_WIDTH, "Size of Stack Reserve:",
+                  ctx->pe_header.optional_header.stack_reserve_sz, ctx->pe_header.optional_header.stack_reserve_sz);
+    output_printf(out, "    %-*s 0x%016" PRIx64 " (%" PRIu64 " bytes)\n",
+                  PE_LABEL_WIDTH, "Size of Stack Commit:",
+                  ctx->pe_header.optional_header.stack_commit_sz, ctx->pe_header.optional_header.stack_commit_sz);
+    output_printf(out, "    %-*s 0x%016" PRIx64 " (%" PRIu64 " bytes)\n",
+                  PE_LABEL_WIDTH, "Size of Heap Reserve:",
+                  ctx->pe_header.optional_header.heap_reserve_sz, ctx->pe_header.optional_header.heap_reserve_sz);
+    output_printf(out, "    %-*s 0x%016" PRIx64 " (%" PRIu64 " bytes)\n",
+                  PE_LABEL_WIDTH, "Size of Heap Commit:",
+                  ctx->pe_header.optional_header.heap_commit_sz, ctx->pe_header.optional_header.heap_commit_sz);
+
+    output_printf(out, "    %-*s 0x%08" PRIx32 "\n",
+                  PE_LABEL_WIDTH, "Loader Flags:",
+                  ctx->pe_header.optional_header.loader_flags);
+
+    output_printf(out, "    %-*s %" PRIu32 " (max 16)\n",
+                  PE_LABEL_WIDTH, "Number of RVA and Sizes:",
+                  ctx->pe_header.optional_header.num_rva_and_sizes);
+
+    output_printf(out, "    %-*s\n", PE_LABEL_WIDTH, "Data Directories:");
+    uint32_t count = ctx->pe_header.optional_header.num_rva_and_sizes;
+    if (count > IMAGE_NUMBEROF_DIRECTORY_ENTRIES) count = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
+
+    for (uint32_t i = 0; i < count; i++) {
+        const ImageDataDirectory *dir = &ctx->pe_header.optional_header.data_directory[i];
+        const char *name = get_data_directory_name(i);
+
+        if (dir->virtual_addr == 0 && dir->size == 0) {
+            output_printf(out, "      [%02u] %-20s (empty)\n", i, name ? name : "Reserved/Unused");
+            continue;
+        }
+
+        output_printf(out, "      [%02u] %-20s RVA=0x%08" PRIx32 ", Size=0x%08" PRIx32 "\n",
+                      i, name ? name : "Unknown", dir->virtual_addr, dir->size);
+    }
 }
 
 const char* get_pe_hdr_machine_type(uint16_t machine_type) {
     switch (machine_type) {
 #define X(kind, val, str) case kind: return str;
     PE_HDR_MACHINE_TYPES
-#undef X
-        default: return "unknown";
-    }
-}
-
-const char* get_image_file_header_characteristics(uint16_t characteristic) {
-    switch (characteristic) {
-#define X(kind, val, str) case kind: return str;
-    IMAGE_FILE_CHARACTERISTICS
 #undef X
         default: return "unknown";
     }
@@ -311,4 +480,71 @@ const char* get_image_file_header_timestamp(uint32_t ts) {
     }
     strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S UTC", tm);
     return buf;
+}
+
+void print_image_file_characteristics(uint16_t characteristics, Output *out) {
+    output_printf(out, "        Raw: 0x%04X\n", characteristics);
+
+    bool any = false;
+#define X(kind, val, str) \
+    if (characteristics & kind) { \
+        output_printf(out, "        %s\n", str); \
+        any = true; \
+    }
+    IMAGE_FILE_CHARACTERISTICS
+#undef X
+
+    if (!any) {
+        output_printf(out, "        No characteristics flags set\n");
+    }
+}
+
+const char* get_subsystem_name(uint16_t subsystem) {
+    switch(subsystem) {
+#define X(kind, val, str) case kind: return str;
+    SUBSYSTEMS
+#undef X
+    default: return "unknown";
+    }
+}
+
+void print_dll_characteristics(uint16_t dll_characteristics, Output *out) {
+    output_printf(out, "        Raw: 0x%04X\n", dll_characteristics);
+    bool any = false;
+#define X(kind, val, str) \
+    if (dll_characteristics & kind) { \
+        output_printf(out, "        %s\n", str); \
+        any = true; \
+    }
+    DLL_CHARACTERISTICS
+#undef X
+    if (!any) {
+        output_printf(out, "        No DLL characteristics flags set\n");
+    }
+}
+
+const char* get_data_directory_name(uint32_t index) {
+    static const char* names[IMAGE_NUMBEROF_DIRECTORY_ENTRIES] = {
+        [0]  = "Export table address and size",
+        [1]  = "Import table address and size",
+        [2]  = "Resource table address and size",
+        [3]  = "Exception table address and size",
+        [4]  = "Certificate table address and size",
+        [5]  = "Base relocation table address and size",
+        [6]  = "Debugging information starting address and size",
+        [7]  = "Architecture-specific data address and size",
+        [8]  = "Global pointer register relative virtual address",
+        [9]  = "Thread local storage (TLS) table address and size",
+        [10] = "Load configuration table address and size",
+        [11] = "Bound import table address and size",
+        [12] = "Import address table address and size",
+        [13] = "Delay import descriptor address and size",
+        [14] = "The CLR header address and size",
+        [15] = "Reserved"
+    };
+
+    if (index < IMAGE_NUMBEROF_DIRECTORY_ENTRIES) {
+        return names[index];
+    }
+    return "Invalid Index";
 }
